@@ -11,8 +11,10 @@ import { inkToolFor, useTools } from './tools';
 
 /** Height of one canvas tile in base units. Tiling keeps us under iPad canvas size limits for very long drawings. */
 const TILE = 1024;
-const GROW_TRIGGER = 140; // when ink gets this close to the bottom...
-const GROW_TO = 320; // ...add this much room below it
+/** Spacing of the paper dots in screen px (background-size of .ink-surface in index.css). */
+const DOT = 24;
+/** Dot rows kept free below the lowest ink: the drawing grows and shrinks to keep exactly this much room. */
+const ROOM_ROWS = 5;
 
 export const DrawingBlock = createReactBlockSpec(
   {
@@ -30,23 +32,31 @@ export const DrawingBlock = createReactBlockSpec(
   },
 );
 
-/** Lowest point of any stroke (0 when empty). */
+/** Lowest stroke point (pen center, base units); 0 when empty. */
 function inkBottom(strokes: Stroke[]) {
   let maxY = 0;
-  for (const s of strokes) maxY = Math.max(maxY, bbox(s)[3]);
+  for (const s of strokes) maxY = Math.max(maxY, bbox(s)[3] - s.s);
   return maxY;
 }
 
 /**
- * The reverse of auto-grow: after ink is removed, give back the room its bottom edge moved up by,
- * but never below what auto-grow would have made for the remaining ink. Extra space added by
- * dragging the resize bar survives, and a drawing never grows here.
+ * Height (base units) that leaves ROOM_ROWS dot rows below `bottom`, ending on a dot cell edge.
+ * Dots sit in the middle of each DOT-sized cell, so heights move in whole rows.
  */
-function shrunkHeight(h: number, oldBottom: number, strokes: Stroke[]) {
+function fitHeight(bottom: number, scale: number) {
+  const firstRowBelow = Math.floor((bottom * scale - DOT / 2) / DOT) + 1;
+  return Math.ceil(((firstRowBelow + ROOM_ROWS) * DOT) / scale * 10) / 10;
+}
+
+/**
+ * The reverse of auto-grow, once the ink's lowest point moved up: back to ROOM_ROWS rows of room
+ * (or the default height when empty). Never grows; space from the resize bar survives erasing
+ * anything that isn't the bottom ink.
+ */
+function shrunkHeight(h: number, oldBottom: number, strokes: Stroke[], scale: number) {
   if (!strokes.length) return Math.min(h, DEFAULT_H);
   const bottom = inkBottom(strokes);
-  const fit = Math.max(DEFAULT_H, Math.ceil(bottom + GROW_TO));
-  return Math.min(h, Math.max(fit, Math.ceil(h - (oldBottom - bottom))));
+  return bottom < oldBottom ? Math.min(h, fitHeight(bottom, scale)) : h;
 }
 
 function distToSeg(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
@@ -121,7 +131,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
         p[i + 2] = points[i + 2];
         if (p[i + 1] > maxY) maxY = p[i + 1];
       }
-      const nh = maxY > cur.h - GROW_TRIGGER ? Math.ceil(maxY + GROW_TO) : cur.h;
+      const nh = Math.max(cur.h, fitHeight(maxY, s));
       updateDrawing(id, { strokes: [...cur.strokes, { ...meta, p }], h: nh, w: cur.w || r.width }, { undoable: true });
     };
     controllers.set(id, { el, scale: () => scaleRef.current, commitClient });
@@ -140,7 +150,8 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
           const cur = getDrawing(id);
           if (!cur) return;
           const [, by] = toBase(0, cy);
-          if (by > cur.h - GROW_TRIGGER) updateDrawing(id, { h: Math.ceil(by + GROW_TO) }, { save: false });
+          const nh = fitHeight(by, scaleRef.current);
+          if (nh > cur.h) updateDrawing(id, { h: nh }, { save: false });
         },
         commit: commitClient,
         erase: (cx, cy, first) => {
@@ -159,7 +170,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
         eraseEnd: () => {
           const cur = getDrawing(id);
           if (!cur || !erasedThisGesture) return;
-          const nh = shrunkHeight(cur.h, bottomBeforeErase, cur.strokes);
+          const nh = shrunkHeight(cur.h, bottomBeforeErase, cur.strokes, scaleRef.current);
           if (nh !== cur.h) updateDrawing(id, { h: nh });
         },
       });
@@ -213,7 +224,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   const clear = () => {
     const cur = getDrawing(id);
     if (!cur) return;
-    updateDrawing(id, { strokes: [], h: shrunkHeight(cur.h, inkBottom(cur.strokes), []) }, { undoable: true });
+    updateDrawing(id, { strokes: [], h: shrunkHeight(cur.h, inkBottom(cur.strokes), [], scale) }, { undoable: true });
     setMenu(false);
   };
 
