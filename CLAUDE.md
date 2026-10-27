@@ -38,4 +38,8 @@ Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http
 ## Conventions
 - Keep the server dependency-free. Colors/sizes are CSS variables in `src/index.css`.
 - Ideas and bugs go in `BACKLOG.md`. One backlog item per session; commit after each working change.
+- Commit messages teach the codebase. After the subject line, the body has:
+  - `What:` the behavior change, in plain words.
+  - `Files:` one line per touched file — what changed there and why that file.
+  - `Knobs:` constants/CSS variables worth tweaking, with their file (omit if none).
 - Known: `@blocknote/xl-multi-column` is GPL-3.0 (needs a commercial license or replacing before a closed-source launch).
