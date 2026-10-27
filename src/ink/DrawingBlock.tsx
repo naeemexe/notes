@@ -30,6 +30,25 @@ export const DrawingBlock = createReactBlockSpec(
   },
 );
 
+/** Lowest point of any stroke (0 when empty). */
+function inkBottom(strokes: Stroke[]) {
+  let maxY = 0;
+  for (const s of strokes) maxY = Math.max(maxY, bbox(s)[3]);
+  return maxY;
+}
+
+/**
+ * The reverse of auto-grow: after ink is removed, give back the room its bottom edge moved up by,
+ * but never below what auto-grow would have made for the remaining ink. Extra space added by
+ * dragging the resize bar survives, and a drawing never grows here.
+ */
+function shrunkHeight(h: number, oldBottom: number, strokes: Stroke[]) {
+  if (!strokes.length) return Math.min(h, DEFAULT_H);
+  const bottom = inkBottom(strokes);
+  const fit = Math.max(DEFAULT_H, Math.ceil(bottom + GROW_TO));
+  return Math.min(h, Math.max(fit, Math.ceil(h - (oldBottom - bottom))));
+}
+
 function distToSeg(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
   const dx = bx - ax, dy = by - ay;
   const len = dx * dx + dy * dy;
@@ -58,6 +77,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   const d = useSyncExternalStore((cb) => subscribe(id, cb), () => getDrawing(id));
   const [width, setWidth] = useState(0);
   const [menu, setMenu] = useState(false);
+  const [resizing, setResizing] = useState(false);
   const tools = useTools();
 
   useEffect(() => { if (!getDrawing(id)) loadDrawing(id, pageCtx.pageId); }, [id]);
@@ -107,6 +127,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
     controllers.set(id, { el, scale: () => scaleRef.current, commitClient });
 
     let erasedThisGesture = false;
+    let bottomBeforeErase = 0;
     const onDown = (e: PointerEvent) => {
       if ((e.target as HTMLElement).closest('.ink-chrome')) return;
       const tool = inkToolFor(e.pointerType);
@@ -123,9 +144,9 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
         },
         commit: commitClient,
         erase: (cx, cy, first) => {
-          if (first) erasedThisGesture = false;
           const cur = getDrawing(id);
           if (!cur) return;
+          if (first) { erasedThisGesture = false; bottomBeforeErase = inkBottom(cur.strokes); }
           const [x, y] = toBase(cx, cy);
           const r = 10 / scaleRef.current;
           const keep = cur.strokes.filter((s) => !hits(s, x, y, r));
@@ -133,6 +154,13 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
             updateDrawing(id, { strokes: keep }, { undoable: !erasedThisGesture });
             erasedThisGesture = true;
           }
+        },
+        // shrink once the eraser lifts, so the page doesn't slide under it mid-gesture
+        eraseEnd: () => {
+          const cur = getDrawing(id);
+          if (!cur || !erasedThisGesture) return;
+          const nh = shrunkHeight(cur.h, bottomBeforeErase, cur.strokes);
+          if (nh !== cur.h) updateDrawing(id, { h: nh });
         },
       });
     };
@@ -160,12 +188,14 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
     e.stopPropagation();
     const startY = e.clientY;
     const startH = getDrawing(id)?.h ?? DEFAULT_H;
+    setResizing(true); // follow the finger, no easing
     const move = (ev: PointerEvent) => {
       updateDrawing(id, { h: Math.max(80, Math.round(startH + (ev.clientY - startY) / scaleRef.current)) }, { save: false });
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      setResizing(false);
       const cur = getDrawing(id);
       if (cur) updateDrawing(id, { h: cur.h });
     };
@@ -176,9 +206,14 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   const trim = () => {
     const cur = getDrawing(id);
     if (!cur) return;
-    let maxY = 0;
-    for (const s of cur.strokes) maxY = Math.max(maxY, bbox(s)[3]);
-    updateDrawing(id, { h: Math.max(80, Math.ceil(maxY + 24)) }, { undoable: true });
+    updateDrawing(id, { h: Math.max(80, Math.ceil(inkBottom(cur.strokes) + 24)) }, { undoable: true });
+    setMenu(false);
+  };
+
+  const clear = () => {
+    const cur = getDrawing(id);
+    if (!cur) return;
+    updateDrawing(id, { strokes: [], h: shrunkHeight(cur.h, inkBottom(cur.strokes), []) }, { undoable: true });
     setMenu(false);
   };
 
@@ -189,7 +224,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
     <div ref={blockRef} className={`ink-block ${inking ? 'inking' : ''}`} contentEditable={false}>
       <div
         ref={wrapRef}
-        className={`ink-surface ${inking ? (tools.tool === 'eraser' ? 'cur-eraser' : 'cur-pen') : ''}`}
+        className={`ink-surface ${resizing ? 'resizing' : ''} ${inking ? (tools.tool === 'eraser' ? 'cur-eraser' : 'cur-pen') : ''}`}
         style={{ height: h * scale }}
       >
         {width > 0 && d && Array.from({ length: tiles }, (_, i) => (
@@ -204,7 +239,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
       {menu && (
         <div className="ink-chrome ink-menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={trim}>Trim empty space</button>
-          <button onClick={() => { updateDrawing(id, { strokes: [] }, { undoable: true }); setMenu(false); }}>Clear ink</button>
+          <button onClick={clear}>Clear ink</button>
           <button className="danger" onClick={onDelete}>Delete drawing</button>
         </div>
       )}

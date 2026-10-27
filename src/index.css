@@ -158,8 +158,10 @@ button { font: inherit; color: inherit; }
 .ink-block { position: relative; width: 100%; margin: 2px 0; }
 .ink-block .ink-surface {
   position: relative; width: 100%; border-radius: 6px; overflow: hidden;
-  transition: background-color 0.15s;
+  transition: background-color 0.15s, height 0.18s ease-out; /* height: grow/shrink eases in */
 }
+.ink-block .ink-surface.resizing { transition: background-color 0.15s; }
+@media (prefers-reduced-motion: reduce) { .ink-block .ink-surface { transition: background-color 0.15s; } }
 .ink-block.inking .ink-surface { background-image: radial-gradient(var(--ink-dots) 1px, transparent 1px); background-size: 24px 24px; }
 .cur-pen { cursor: crosshair; }
 .cur-eraser { cursor: cell; }

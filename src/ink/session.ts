@@ -9,6 +9,7 @@ export type InkTarget = {
   onMove?(clientX: number, clientY: number): void;
   commit(points: number[], meta: Omit<Stroke, 'p'>): void | Promise<void>;
   erase?(clientX: number, clientY: number, first: boolean): void;
+  eraseEnd?(): void;
 };
 
 // tip: the latest sample when it was too close to store; drawn live so the line always reaches the pen
@@ -90,7 +91,7 @@ export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
       const evs = ev.getCoalescedEvents?.() || [ev];
       for (const c of evs.length ? evs : [ev]) target.erase?.(c.clientX, c.clientY, false);
     };
-    up = (ev: PointerEvent) => { if (ev.pointerId === activePointer) end(); };
+    up = (ev: PointerEvent) => { if (ev.pointerId === activePointer) { end(); target.eraseEnd?.(); } };
   } else {
     const meta: Omit<Stroke, 'p'> = tool === 'highlighter'
       ? { k: 'hl', c: t.hlColor, s: t.hlSize / scale, pr: 0 }

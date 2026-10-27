@@ -8,6 +8,7 @@ Work on one item (or a small group of related ones) per session, then commit.
 - [ ] Editing the same page on two devices at the same time: last save wins and can drop the other device's edits
 - [ ] Lint errors from React-compiler rules (ref updated during render in `DrawingBlock.tsx`, etc.)
 - [x] Dual tap selection issue on elements and pages sidebar. Blue selection stuck + keyboard popping (hover styles only for real pointers; taps on drawings no longer select or focus)
+- [] Enter / for command should only appear in new page. Not when already there is content
 
 ## 🔜 Now (needed for studying)
 - [ ] Lasso select: move or resize part of a drawing
@@ -24,6 +25,7 @@ Work on one item (or a small group of related ones) per session, then commit.
 - [ ] Shape tool: straighten lines and snap circles/boxes
 - [ ] Optional ruled/grid paper background per drawing
 - [ ] Split the 1.2 MB JS bundle (lazy-load the editor) for faster first load
+- [x] Drawing blocks shrink back when ink is erased or cleared, like they grow (eased height change)
 
 ## 🎨 Visual / polish
 - [ ] Give the app its own visual identity (colors, icon, typography)
