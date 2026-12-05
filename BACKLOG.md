@@ -32,7 +32,6 @@ Work on one item (or a small group of related ones) per session, then commit.
 
 ## 🚀 Launch (sharing with friends → product)
 - [ ] Pick a final product name + trademark check
-- [ ] Accounts / login; scope data per user
 - [ ] Move storage from JSON files to a database (SQLite/Postgres)
 - [ ] Host online (Fly.io / Railway / VPS) with HTTPS + backups
 - [ ] Resolve the `@blocknote/xl-multi-column` GPL license (buy, open-source, or replace columns)
@@ -42,3 +41,7 @@ Work on one item (or a small group of related ones) per session, then commit.
 - [ ] Share a page with a friend (read-only link, then real-time collaboration)
 - [ ] Native iPad app (wrap the web app, e.g. Capacitor) for App Store distribution
 - [ ] Flashcards generated from notes for exam revision
+
+## Decisions
+- Decided: each account has its own notebook (`data/users/<id>/`); the first account to sign up adopts the existing notebook
+- Decided: sign-up is invite-only via `ALLOWED_EMAILS` (`*` opens it to anyone); existing accounts can always log in

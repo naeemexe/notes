@@ -1,10 +1,13 @@
 # Notes
 
 Block notes (Notion-style) + handwriting (OneNote-style). Typing on Mac, Apple Pencil on iPad.
-Single user for now; a Node server on the Mac serves the app to both devices over Wi-Fi.
+Hosted on a Windows laptop at https://notes.naeemislam.com (Cloudflare Tunnel, see README); also runs on the Mac.
+The app has its own accounts (email+password, Google); each user has a separate notebook.
 
 ## Run
-- `npm start` — build + serve app and API on :5180 (iPad uses http://<mac-ip>:5180)
+- `npm start` — build + serve app and API on :5180 (iPad uses http://<mac-ip>:5180). Settings in `.env` (see `.env.example`):
+  `ALLOWED_EMAILS` (who may sign up), `PUBLIC_URL`, `GOOGLE_CLIENT_ID/SECRET`.
+- Local test server: `ALLOWED_EMAILS='*' DATA_DIR=<tmp> PORT=5199 node server.mjs`.
 - Dev: `npm run server` (API :5180) + `npm run dev` (Vite :5173, proxies /api and /files)
 - `npx tsc -b` to typecheck. No tests yet.
 
@@ -13,10 +16,19 @@ React 19 + TypeScript + Vite · BlockNote 0.56 (TipTap/ProseMirror) + @blocknote
 Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http server · JSON files in `data/` (gitignored).
 
 ## Layout
-- `server.mjs` — REST API + static `dist/`. Atomic, per-file queued writes.
+- `server.mjs` — REST API + static `dist/`. Atomic, per-file queued writes. Every `/api/*` and `/files/*` request needs a
+  user (except `/api/auth/*`); `storeFor(userId)` gives that user's notebook (`index` + dir), passed to `api()`.
+  Cookie-authed writes with a foreign `Origin` are refused. The first account to sign up adopts the old single-notebook
+  files from the top of `data/` (`adoptLegacyData`).
+- `auth.mjs` — accounts: scrypt passwords, sessions (random token in an HttpOnly SameSite=Lax `sid` cookie, Secure when the
+  request came over https, 30 days, renewed daily), Google OAuth code flow + PKCE with plain fetch, per-user API tokens
+  (`Authorization: Bearer nt_…`, can't manage tokens), in-memory rate limits on login/sign-up. Routes: `/api/auth/{config,me,
+  signup,login,logout,google,google/callback}`, `/api/tokens` (GET/POST, DELETE `/:id`). Only sha256 of tokens is stored.
+- `src/Auth.tsx` — `Root` (checks `/api/auth/me`, shows login page or app; `api.ts` fires `LOGGED_OUT` on any 401),
+  login/sign-up page, `AccountDialog` (API tokens, log out; opened from the email at the bottom of the sidebar).
   `POST /api/collect` is for the Collector browser extension (`~/Projects/extensions/garbage`): adds a bullet at the
   top of the "Collector" page (created on first use; its id is in `data/collector.json`), copies images to `files/`.
-- `src/api.ts` — all fetch calls, `knownRev` per page (sync), `newId()` (no crypto.randomUUID: iPad over http isn't a secure context).
+- `src/api.ts` — all fetch calls (incl. `auth.*`), `knownRev` per page (sync), `newId()` (no crypto.randomUUID: iPad over http isn't a secure context).
 - `src/App.tsx` — shell: sidebar page tree, toolbar, 4s polling of `/api/pages`, keyboard shortcuts.
 - `src/PageEditor.tsx` — one page: title, BlockNote editor, debounced save, applies remote edits, the **tail zone**.
 - `src/ink/` — ink engine, independent of the editor:
@@ -35,10 +47,12 @@ Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http
 - Sync: every save bumps the page `rev` (drawing saves bump their page's rev). Clients reload the open page when the server rev is higher and they have no pending edits. Last write wins.
 
 ## Data (`data/`)
+Top level: `users.json` ({id, email, name, password?: scrypt hash, googleSub?}), `sessions.json` (sha256(token) → {userId,
+expiresAt}), `tokens.json` (API tokens). Each notebook is `users/<userId>/` holding:
 `index.json` (page metas: id, title, parentId, order, rev, updatedAt) · `pages/<id>.json` (BlockNote blocks) ·
 `drawings/<id>.json` ({id, pageId, w, h, strokes:[{k:'pen'|'hl', c, s, pr, p:[x,y,pressure,...]}]}; a few strokes have `v:2` and [x,y,...] without pressure) · `files/` (uploads).
 
 ## Conventions
-- Keep the server dependency-free. Colors/sizes are CSS variables in `src/index.css`.
+- Keep the server dependency-free. Images and uploads are `/files/<name>` URLs resolved in the signed-in user's own folder. Colors/sizes are CSS variables in `src/index.css`.
 - Ideas and bugs go in `BACKLOG.md`. One backlog item per session; commit after each working change.
 - Known: `@blocknote/xl-multi-column` is GPL-3.0 (needs a commercial license or replacing before a closed-source launch).

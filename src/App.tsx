@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { api, newId, type PageMeta } from './api';
+import { api, newId, type PageMeta, type User } from './api';
+import { AccountDialog } from './Auth';
 import { PageView } from './PageEditor';
 import { canUndo, onUndoChange, undo } from './ink/drawStore';
 import { deleteSelection } from './ink/selection';
@@ -15,7 +16,8 @@ const LAST_KEY = 'notes.lastPage';
 const EXPANDED_KEY = 'notes.expanded';
 const idFromHash = () => (location.hash.match(/^#\/p\/([\w-]+)/) || [])[1] || '';
 
-export default function App() {
+export default function App({ user, onLogout }: { user: User; onLogout: () => void }) {
+  const [account, setAccount] = useState(false);
   const [pages, setPages] = useState<PageMeta[] | null>(null);
   const [current, setCurrent] = useState<string>(() => idFromHash() || localStorage.getItem(LAST_KEY) || '');
   const [sidebar, setSidebar] = useState(() => window.innerWidth > 900);
@@ -103,6 +105,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const closeAccount = useCallback(() => setAccount(false), []);
   const currentMeta = pages?.find((p) => p.id === current);
 
   return (
@@ -115,7 +118,12 @@ export default function App() {
         </div>
         <PageTree pages={pages || []} current={current} onOpen={open} onAdd={createPage} onDelete={deletePage} />
         <button className="new-page" onClick={() => createPage(null)}>＋ New page</button>
+        <button className="account-btn" onClick={() => setAccount(true)} title="Account, API tokens, log out">
+          <span className="avatar">{(user.name || user.email).slice(0, 1).toUpperCase()}</span>
+          <span className="row-title">{user.email}</span>
+        </button>
       </aside>
+      {account && <AccountDialog user={user} onClose={closeAccount} onLogout={onLogout} />}
       <main className="main">
         <Toolbar sidebar={sidebar} onSidebar={() => setSidebar((s) => !s)} offline={offline} />
         <div className="scroller">

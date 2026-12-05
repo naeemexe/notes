@@ -25,3 +25,6 @@ dist-ssr
 
 # notes data
 data
+
+# server settings (secrets)
+.env

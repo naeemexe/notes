@@ -44,7 +44,7 @@ Set-Location $Dir
 Step '3/7 Notes data'
 if ($DataZip) {
   if (-not (Test-Path $DataZip)) { throw "Data zip not found: $DataZip" }
-  if (Test-Path 'data\index.json') {
+  if (Test-Path 'data') {
     $bak = 'data.bak-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
     Move-Item data $bak
     Write-Host "Existing data moved to $bak"
@@ -52,8 +52,13 @@ if ($DataZip) {
   Expand-Archive -Path $DataZip -DestinationPath $Dir -Force
   if (-not (Test-Path 'data\index.json')) { throw 'The zip did not contain data\index.json' }
   Write-Host 'Notes imported.'
-} elseif (Test-Path 'data\index.json') { Write-Host 'Keeping existing data folder.' }
+} elseif (Test-Path 'data') { Write-Host 'Keeping existing data folder.' }
 else { Write-Host 'No data yet: the app will start with an empty notebook.' }
+
+if (-not (Test-Path '.env')) {
+  Copy-Item .env.example .env
+  Write-Host "Created $Dir\.env: put your email in ALLOWED_EMAILS (and Google keys if you want), then re-run." -ForegroundColor Yellow
+}
 
 Step '4/7 Installing packages and building the app'
 Run npm.cmd install --no-audit --no-fund
@@ -104,5 +109,5 @@ powercfg /setactive SCHEME_CURRENT
 Write-Host 'When plugged in: never sleep, closing the lid does nothing.'
 
 Write-Host "`nDone. Open https://$Hostname (give DNS a minute the first time)." -ForegroundColor Green
-Write-Host 'Next: add a login in Cloudflare Zero Trust > Access > Applications (see README).' -ForegroundColor Yellow
+Write-Host "Sign up at https://$Hostname with an email listed in $Dir\.env (the first account gets the existing notes)." -ForegroundColor Yellow
 Write-Host 'Useful: pm2 status | pm2 logs notes | pm2 restart notes'

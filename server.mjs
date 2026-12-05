@@ -1,5 +1,5 @@
-// Notes server: serves the built app + a tiny JSON-file API.
-// Zero dependencies. Data lives in ./data (pages, drawings, uploaded files).
+// Notes server: serves the built app + a tiny JSON-file API, behind its own login (auth.mjs).
+// Zero dependencies. Data lives in ./data: accounts at the top, each user's notebook in data/users/<id>/.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -7,18 +7,23 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { createAuth } from './auth.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+// Settings can live in a .env file next to this one (KEY=value lines). Real environment variables win.
+try {
+  for (const line of fs.readFileSync(path.join(ROOT, '.env'), 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i.exec(line);
+    if (m && !line.trim().startsWith('#') && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+} catch { /* no .env */ }
+
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
 const DIST = path.join(ROOT, 'dist');
 const PORT = Number(process.env.PORT || 5180);
 
-for (const d of ['pages', 'drawings', 'files']) fs.mkdirSync(path.join(DATA, d), { recursive: true });
-
-const INDEX_FILE = path.join(DATA, 'index.json');
-/** @type {Record<string, {id:string,title:string,parentId:string|null,order:number,rev:number,updatedAt:number}>} */
-let index = {};
-try { index = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8')); } catch { index = {}; }
+fs.mkdirSync(path.join(DATA, 'users'), { recursive: true });
 
 // Serialize writes per file so concurrent saves never interleave.
 const queues = new Map();
@@ -32,7 +37,39 @@ function writeAtomic(file, data) {
   queues.set(file, next);
   return next;
 }
-const saveIndex = () => writeAtomic(INDEX_FILE, JSON.stringify(index));
+
+// ---- One notebook per user: data/users/<userId>/{index.json, pages/, drawings/, files/, collector.json}
+/** @typedef {{ dir: string, indexFile: string, collectChain: Promise<unknown>,
+ *   index: Record<string, {id:string,title:string,parentId:string|null,order:number,icon?:string,rev:number,updatedAt:number}> }} Store */
+/** @type {Map<string, Store>} */
+const stores = new Map();
+function storeFor(userId) {
+  let s = stores.get(userId);
+  if (s) return s;
+  const dir = path.join(DATA, 'users', userId);
+  for (const d of ['pages', 'drawings', 'files']) fs.mkdirSync(path.join(dir, d), { recursive: true });
+  const indexFile = path.join(dir, 'index.json');
+  let index = {};
+  try { index = JSON.parse(fs.readFileSync(indexFile, 'utf8')); } catch { index = {}; }
+  s = { dir, indexFile, index, collectChain: Promise.resolve() };
+  stores.set(userId, s);
+  return s;
+}
+const saveIndex = (s) => writeAtomic(s.indexFile, JSON.stringify(s.index));
+
+// Before accounts existed the one notebook lived directly in data/. The first account to sign up gets it.
+const LEGACY = ['index.json', 'pages', 'drawings', 'files', 'collector.json'];
+async function adoptLegacyData(userId) {
+  if (!fs.existsSync(path.join(DATA, 'index.json'))) return;
+  const dir = path.join(DATA, 'users', userId);
+  await fsp.mkdir(dir, { recursive: true });
+  for (const name of LEGACY) {
+    const from = path.join(DATA, name);
+    if (fs.existsSync(from)) await fsp.rename(from, path.join(dir, name));
+  }
+  stores.delete(userId);
+  console.log(`Moved the existing notebook into the first account (${dir}).`);
+}
 
 const safeId = (id) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
@@ -72,7 +109,7 @@ async function serveFile(res, file, cache) {
     res.writeHead(200, {
       'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'content-length': st.size,
-      'cache-control': cache ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'cache-control': cache ? 'private, max-age=31536000, immutable' : 'no-cache',
     });
     fs.createReadStream(file).pipe(res);
     return true;
@@ -80,7 +117,6 @@ async function serveFile(res, file, cache) {
 }
 
 // ---- Collector: the browser extension POSTs captures to /api/collect; each lands at the top of one page.
-const COLLECTOR_FILE = path.join(DATA, 'collector.json'); // { pageId } of the Collector page
 const COLLECT_KINDS = new Set(['text', 'link', 'image', 'page', 'note']);
 const MAX_IMAGE = 20 * 1024 * 1024;
 const IMAGE_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/svg+xml': '.svg', 'image/avif': '.avif' };
@@ -95,20 +131,21 @@ const blk = (type, content, children = [], props = {}) => ({
   ...(content ? { content } : {}), children,
 });
 
-async function collectorPageId() {
+async function collectorPageId(s) {
+  const collectorFile = path.join(s.dir, 'collector.json'); // { pageId } of the Collector page
   let id;
-  try { id = JSON.parse(await fsp.readFile(COLLECTOR_FILE, 'utf8')).pageId; } catch { /* first capture */ }
-  if (id && index[id]) return id;
+  try { id = JSON.parse(await fsp.readFile(collectorFile, 'utf8')).pageId; } catch { /* first capture */ }
+  if (id && s.index[id]) return id;
   id = crypto.randomBytes(12).toString('base64url');
-  index[id] = { id, title: 'Collector', parentId: null, order: Date.now(), icon: '📥', rev: 1, updatedAt: Date.now() };
-  await writeAtomic(path.join(DATA, 'pages', `${id}.json`), '[]');
-  await saveIndex();
-  await writeAtomic(COLLECTOR_FILE, JSON.stringify({ pageId: id }));
+  s.index[id] = { id, title: 'Collector', parentId: null, order: Date.now(), icon: '📥', rev: 1, updatedAt: Date.now() };
+  await writeAtomic(path.join(s.dir, 'pages', `${id}.json`), '[]');
+  await saveIndex(s);
+  await writeAtomic(collectorFile, JSON.stringify({ pageId: id }));
   return id;
 }
 
 // Copy an image into data/files so the capture survives the original disappearing. Falls back to the original URL.
-async function keepImage(src) {
+async function keepImage(s, src) {
   try {
     let buf, type;
     const m = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/i.exec(src);
@@ -122,12 +159,12 @@ async function keepImage(src) {
     }
     if (!IMAGE_EXT[type] || buf.length > MAX_IMAGE) return httpUrl(src);
     const name = `${crypto.randomBytes(10).toString('hex')}${IMAGE_EXT[type]}`;
-    await fsp.writeFile(path.join(DATA, 'files', name), buf);
+    await fsp.writeFile(path.join(s.dir, 'files', name), buf);
     return `/files/${name}`;
   } catch { return httpUrl(src); }
 }
 
-async function captureBlock(item) {
+async function captureBlock(s, item) {
   const pageUrl = httpUrl(item.pageUrl);
   const pageTitle = clip(item.pageTitle, 300) || pageUrl || '';
   const when = new Date(Number(item.at) || Date.now())
@@ -148,7 +185,7 @@ async function captureBlock(item) {
     const label = clip(item.text, 300) || href || clip(item.url, 300);
     content = href ? [lnk(href, label)] : [txt(label)];
   } else if (item.kind === 'image') {
-    const url = await keepImage(String(item.url || ''));
+    const url = await keepImage(s, String(item.url || ''));
     content = [txt(clip(item.text, 300) || 'Image')];
     if (url) children.push(blk('image', null, [], { url, name: '', caption: '', showPreview: true, previewWidth: 320 }));
   }
@@ -157,28 +194,29 @@ async function captureBlock(item) {
   return blk('bulletListItem', content, children);
 }
 
-// One capture at a time, so two quick captures never read the same old page.
-let collectChain = Promise.resolve();
-function collect(item) {
-  const run = collectChain.then(async () => {
-    const id = await collectorPageId();
-    const file = path.join(DATA, 'pages', `${id}.json`);
-    const block = await captureBlock(item);
+// One capture at a time per notebook, so two quick captures never read the same old page.
+function collect(s, item) {
+  const run = s.collectChain.then(async () => {
+    const id = await collectorPageId(s);
+    const file = path.join(s.dir, 'pages', `${id}.json`);
+    const block = await captureBlock(s, item);
     await queues.get(file); // let any pending save of this page land first
     let blocks = [];
     try { blocks = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* empty page */ }
     await writeAtomic(file, JSON.stringify([block, ...blocks])); // newest first
-    index[id].rev += 1;
-    index[id].updatedAt = Date.now();
-    await saveIndex();
-    return index[id];
+    s.index[id].rev += 1;
+    s.index[id].updatedAt = Date.now();
+    await saveIndex(s);
+    return s.index[id];
   });
-  collectChain = run.catch(() => {});
+  s.collectChain = run.catch(() => {});
   return run;
 }
 
-async function api(req, res, parts) {
+/** @param {Store} s the signed-in user's notebook */
+async function api(req, res, parts, s) {
   const [kind, id] = parts;
+  const { index } = s;
 
   if (kind === 'pages' && !id) {
     if (req.method === 'GET') return send(res, 200, Object.values(index));
@@ -186,7 +224,7 @@ async function api(req, res, parts) {
 
   if (kind === 'pages' && id) {
     if (!safeId(id)) return send(res, 400, { error: 'bad id' });
-    const file = path.join(DATA, 'pages', `${id}.json`);
+    const file = path.join(s.dir, 'pages', `${id}.json`);
     if (req.method === 'GET') {
       const meta = index[id];
       if (!meta) return send(res, 404, { error: 'not found' });
@@ -209,7 +247,7 @@ async function api(req, res, parts) {
       index[id] = meta;
       if (Array.isArray(body.blocks)) await writeAtomic(file, JSON.stringify(body.blocks));
       else if (!prev) await writeAtomic(file, '[]');
-      await saveIndex();
+      await saveIndex(s);
       return send(res, 200, meta);
     }
     if (req.method === 'DELETE') {
@@ -222,16 +260,16 @@ async function api(req, res, parts) {
       }
       for (const d of doomed) {
         delete index[d];
-        await fsp.rm(path.join(DATA, 'pages', `${d}.json`), { force: true });
+        await fsp.rm(path.join(s.dir, 'pages', `${d}.json`), { force: true });
       }
-      await saveIndex();
+      await saveIndex(s);
       return send(res, 200, { deleted: [...doomed] });
     }
   }
 
   if (kind === 'drawings' && id) {
     if (!safeId(id)) return send(res, 400, { error: 'bad id' });
-    const file = path.join(DATA, 'drawings', `${id}.json`);
+    const file = path.join(s.dir, 'drawings', `${id}.json`);
     if (req.method === 'GET') {
       try { return send(res, 200, await fsp.readFile(file, 'utf8'), { 'content-type': 'application/json' }); }
       catch { return send(res, 404, { error: 'not found' }); }
@@ -244,7 +282,7 @@ async function api(req, res, parts) {
       if (parsed.pageId && index[parsed.pageId]) {
         index[parsed.pageId].rev += 1;
         index[parsed.pageId].updatedAt = Date.now();
-        await saveIndex();
+        await saveIndex(s);
       }
       return send(res, 200, { ok: true, rev: parsed.pageId ? index[parsed.pageId]?.rev : undefined });
     }
@@ -253,7 +291,7 @@ async function api(req, res, parts) {
   if (kind === 'collect' && req.method === 'POST') {
     const item = JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8'));
     if (!item || !COLLECT_KINDS.has(item.kind)) return send(res, 400, { error: 'bad kind' });
-    const meta = await collect(item);
+    const meta = await collect(s, item);
     return send(res, 200, { ok: true, pageId: meta.id, rev: meta.rev });
   }
 
@@ -262,21 +300,40 @@ async function api(req, res, parts) {
     const orig = decodeURIComponent(String(req.headers['x-filename'] || 'file'));
     const ext = path.extname(orig).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 10);
     const name = `${crypto.randomBytes(10).toString('hex')}${ext}`;
-    await fsp.writeFile(path.join(DATA, 'files', name), buf);
+    await fsp.writeFile(path.join(s.dir, 'files', name), buf);
     return send(res, 200, { url: `/files/${name}` });
   }
 
   return send(res, 404, { error: 'unknown route' });
 }
 
+const auth = createAuth({ dataDir: DATA, writeAtomic, send, readBody, onFirstUser: adoptLegacyData });
+
+// Cookie-authenticated writes must come from this site (SameSite=Lax already blocks most cross-site requests).
+function crossSite(req) {
+  const origin = req.headers.origin;
+  if (!origin || req.method === 'GET' || req.method === 'HEAD') return false;
+  try { return new URL(origin).host !== req.headers.host; } catch { return true; }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const p = decodeURIComponent(url.pathname);
-    if (p.startsWith('/api/')) return await api(req, res, p.slice(5).split('/').filter(Boolean));
-    if (p.startsWith('/files/')) {
-      const name = path.basename(p);
-      if (await serveFile(res, path.join(DATA, 'files', name), true)) return;
+    if (p.startsWith('/api/') || p.startsWith('/files/')) {
+      const parts = p.slice(5).split('/').filter(Boolean);
+      if (p.startsWith('/api/') && (parts[0] === 'auth' || parts[0] === 'tokens')) {
+        if (crossSite(req)) return send(res, 403, { error: 'cross-site request' });
+        await auth.route(req, res, parts, url);
+        return;
+      }
+      const who = auth.userFor(req, res);
+      if (!who) return send(res, 401, { error: 'login required' });
+      if (who.via === 'session' && crossSite(req)) return send(res, 403, { error: 'cross-site request' });
+      const store = storeFor(who.user.id);
+      if (p.startsWith('/api/')) return await api(req, res, parts, store);
+      // /files/<name>: the user's own uploads
+      if (await serveFile(res, path.join(store.dir, 'files', path.basename(p)), true)) return;
       return send(res, 404, 'not found');
     }
     // static app
