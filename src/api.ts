@@ -19,9 +19,51 @@ export function newId(len = 16) {
   return s;
 }
 
+export type User = { id: string; email: string; name: string; hasPassword: boolean; google: boolean };
+export type ApiToken = { id: string; name: string; hint: string; createdAt: number; lastUsedAt: number | null; token?: string };
+
+/** Fired when the server says the session is gone; the app then shows the login page. */
+export const LOGGED_OUT = 'notes:logged-out';
+
 async function json<T>(r: Response): Promise<T> {
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (r.status === 401) window.dispatchEvent(new Event(LOGGED_OUT));
+  if (!r.ok) {
+    const text = await r.text();
+    let msg = text;
+    try { msg = JSON.parse(text).error || text; } catch { /* not json */ }
+    throw new Error(msg || `${r.status}`);
+  }
   return r.json();
+}
+
+const post = (url: string, body?: unknown, method = 'POST') => fetch(url, {
+  method,
+  headers: { 'content-type': 'application/json' },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+export const auth = {
+  config: () => fetch('/api/auth/config').then((r) => r.json() as Promise<{ google: boolean }>),
+  /** The signed-in user, or null. Throws if the server can't be reached. */
+  me: async () => {
+    const r = await fetch('/api/auth/me');
+    if (r.status === 401) return null;
+    if (!r.ok) throw new Error(`${r.status}`);
+    return ((await r.json()) as { user: User }).user;
+  },
+  login: (email: string, password: string) => post('/api/auth/login', { email, password }).then((r) => authJson(r)),
+  signup: (email: string, password: string, name: string) => post('/api/auth/signup', { email, password, name }).then((r) => authJson(r)),
+  logout: () => post('/api/auth/logout'),
+  listTokens: () => fetch('/api/tokens').then((r) => json<ApiToken[]>(r)),
+  createToken: (name: string) => post('/api/tokens', { name }).then((r) => json<ApiToken>(r)),
+  revokeToken: (id: string) => post(`/api/tokens/${id}`, undefined, 'DELETE').then((r) => json<{ ok: true }>(r)),
+};
+
+// Login/sign-up answers: a 401 here is a wrong password, not a lost session.
+async function authJson(r: Response) {
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `Something went wrong (${r.status}).`);
+  return (body as { user: User }).user;
 }
 
 /** Highest rev this device has seen/written per page; used to detect edits from other devices. */

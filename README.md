@@ -5,6 +5,7 @@ Notion-style block notes + OneNote-style handwriting. Built for Mac (typing) and
 ## Run it
 
 ```bash
+cp .env.example .env   # then put your email in ALLOWED_EMAILS
 npm start
 ```
 
@@ -15,6 +16,7 @@ This builds the app and starts the notes server. It prints two URLs:
 
 On iPad: open the URL in Safari → Share → **Add to Home Screen**. It opens full-screen like an app.
 
+The first time, click **Create an account** with an email from `ALLOWED_EMAILS`. Each account has its own notebook.
 Your notes are saved as JSON files in `./data` on the Mac. Back up that folder.
 The Mac has to be awake with the server running for the iPad to sync.
 
@@ -29,10 +31,42 @@ The Mac has to be awake with the server running for the iPad to sync.
    It installs Node, Git and cloudflared, clones to `~\notes`, imports the data, builds, runs the server and the
    Cloudflare Tunnel under pm2, starts both at login, and stops the laptop sleeping on power. A browser opens once
    to authorize Cloudflare: pick `naeemislam.com`. Windows may ask to allow Node on the network: allow it.
-3. **Add a login** (the app has none): dash.cloudflare.com → Zero Trust → Access → Applications → Add →
-   Self-hosted. Domain `notes.naeemislam.com`, session 1 month, policy Allow → Emails → your email. Login is an
-   emailed one-time code.
-4. iPad: open https://notes.naeemislam.com → log in → Share → Add to Home Screen.
+3. Edit `~\notes\.env` (the script creates it from `.env.example`): your email in `ALLOWED_EMAILS`, and the
+   Google keys if you want Google sign-in (see below). Then `pm2 restart notes`.
+4. Open https://notes.naeemislam.com → **Create an account**. The first account gets all the existing notes.
+5. iPad: open the site → log in → Share → Add to Home Screen.
+
+## Accounts
+
+The app has its own login: email + password, or **Continue with Google**. Sessions last 30 days and renew while you
+use the app. Only emails in `ALLOWED_EMAILS` can sign up (`*` lets anyone); add a friend's email there and
+`pm2 restart notes`, and they get their own empty notebook.
+
+**Collector extension / phone app:** log in inside the app with the same email and password. It gets an API token
+(sent as `Authorization: Bearer <token>`) and never stores your password. The tokens are listed under your email at
+the bottom of the sidebar → API tokens, where you can revoke one if a device is lost, or create one by hand to paste
+into an app (needed for accounts that sign in only with Google).
+
+**Google sign-in setup** (once):
+1. https://console.cloud.google.com → create a project (e.g. "Notes").
+2. APIs & Services → **OAuth consent screen** (Google Auth Platform): External, app name "Notes", your email as
+   support and developer contact. Under Audience, either add yourself and friends as test users or press Publish
+   (the `openid email profile` scopes need no review).
+3. APIs & Services → **Credentials** → Create credentials → OAuth client ID → Web application.
+   Authorized redirect URIs: `https://notes.naeemislam.com/api/auth/google/callback`
+   (add `http://localhost:5180/api/auth/google/callback` too to test on the Mac).
+4. Copy the client ID and secret into `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` in `~\notes\.env` on the laptop,
+   keep `PUBLIC_URL=https://notes.naeemislam.com`, then `pm2 restart notes`. The Google button appears on the login page.
+
+If an account already exists with the same email, Google sign-in links to it.
+
+### Turning off Cloudflare Access (if you set it up before the app had a login)
+1. Deploy this version (re-run the setup script), fill in `.env`, `pm2 restart notes`.
+2. While Access is still on, open the site, create your account (it receives the existing notes) and check you can
+   log out and back in.
+3. dash.cloudflare.com → Zero Trust → Access → Applications → `notes.naeemislam.com` → Delete.
+   Keep the Tunnel (Networks → Tunnels → notes): it is what makes the site reachable.
+4. Reload the Collector extension (edge://extensions) and log in on its Settings page with your Notes email and password.
 
 Re-run the script to update after pulling new code. Check on it with `pm2 status` and `pm2 logs notes`.
 Use one server at a time: once Windows hosts it, stop the Mac server so the two copies don't diverge.
@@ -59,5 +93,5 @@ npm run dev      # Vite with hot reload on :5173 (proxies the API)
 
 ## Later: sharing with friends
 
-Deploy `server.mjs` + `dist/` to any Node host with a persistent disk (Fly.io, Railway, a VPS) and set `DATA_DIR`.
-Add login before sharing: there is no auth yet, so anyone who can reach the URL can read and edit.
+Deploy `server.mjs`, `auth.mjs` + `dist/` to any Node host with a persistent disk (Fly.io, Railway, a VPS) and set
+`DATA_DIR`. It must be served over https (the session cookie is marked Secure when the request came in over https).

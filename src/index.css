@@ -93,7 +93,16 @@ button { font: inherit; color: inherit; }
 }
 .new-page {
   margin: 6px; padding: 10px; border: 0; background: none; text-align: left; border-radius: 6px;
-  color: var(--muted); cursor: pointer; font-size: 14px; margin-bottom: max(6px, env(safe-area-inset-bottom));
+  color: var(--muted); cursor: pointer; font-size: 14px;
+}
+.account-btn {
+  display: flex; align-items: center; gap: 8px; margin: 0 6px max(6px, env(safe-area-inset-bottom)); padding: 8px 10px;
+  border: 0; border-top: 1px solid var(--line); background: none; color: var(--muted); font: inherit; font-size: 13px;
+  cursor: pointer; text-align: left; border-radius: 0 0 6px 6px; min-width: 0;
+}
+.avatar {
+  flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff;
+  display: grid; place-items: center; font-size: 12px; font-weight: 600;
 }
 .scrim { display: none; }
 
@@ -167,6 +176,25 @@ button { font: inherit; color: inherit; }
 .cur-eraser { cursor: cell; }
 .inking ~ * .page-tail, .page-tail.cur-pen { cursor: crosshair; }
 .ink-tile { position: absolute; left: 0; width: 100%; pointer-events: none; }
+.cur-lasso { cursor: crosshair; }
+.ink-lasso { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.ink-lasso path { fill: color-mix(in srgb, var(--accent) 8%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.ink-sel { position: absolute; outline: 1.5px dashed var(--accent); outline-offset: 2px; cursor: move; touch-action: none; }
+.ink-sel canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.ink-handle {
+  position: absolute; width: 12px; height: 12px; margin: -6px; border-radius: 50%;
+  background: var(--panel); border: 2px solid var(--accent);
+}
+.ink-handle.nw { left: -2px; top: -2px; cursor: nwse-resize; }
+.ink-handle.ne { right: -2px; top: -2px; margin-right: -6px; cursor: nesw-resize; }
+.ink-handle.sw { left: -2px; bottom: -2px; margin-bottom: -6px; cursor: nesw-resize; }
+.ink-handle.se { right: -2px; bottom: -2px; margin: 0 -6px -6px 0; cursor: nwse-resize; }
+.ink-sel-del {
+  position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%);
+  border: 0; border-radius: 6px; padding: 5px 10px; font-size: 13px; cursor: pointer; white-space: nowrap;
+  background: var(--panel); color: var(--danger); box-shadow: 0 2px 10px rgba(0,0,0,0.18);
+}
+.ink-sel-del.below { bottom: auto; top: calc(100% + 10px); }
 .ink-hint, .ink-loading {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--faint); font-size: 14px; pointer-events: none;
@@ -197,7 +225,7 @@ button { font: inherit; color: inherit; }
   .row:hover .row-actions { display: flex; }
   .chev:hover { background: var(--active); }
   .row-actions button:hover { background: var(--active); }
-  .new-page:hover { background: var(--hover); }
+  .new-page:hover, .account-btn:hover { background: var(--hover); }
   .icon-btn:hover:not(:disabled), .tool:hover, .size:hover { background: var(--hover); }
   .ink-block:hover .ink-surface { background: var(--ink-hover); }
   .ink-block:hover .ink-menu-btn, .ink-block:hover .ink-resize { opacity: 1; }
@@ -217,3 +245,65 @@ button { font: inherit; color: inherit; }
   .swatch { width: 24px; height: 24px; margin: 3px; }
   .tool, .icon-btn, .size { width: 34px; }
 }
+
+/* ---- Login / sign-up */
+.auth-page { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--side); }
+.auth-card {
+  width: 100%; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 28px 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.06);
+}
+.auth-brand { font-weight: 600; color: var(--muted); font-size: 14px; }
+.auth-card h1 { margin: 0 0 4px; font-size: 22px; }
+.auth-card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.auth-card input, .token-new input {
+  font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 10px; outline: none;
+}
+.auth-card input:focus, .token-new input:focus { border-color: var(--accent); }
+.auth-hint { font-size: 12px; color: var(--muted); margin-top: -6px; }
+.auth-error { font-size: 13px; color: var(--danger); }
+.auth-submit, .token-new button, .token-fresh button {
+  font: inherit; font-size: 15px; font-weight: 600; border: 0; border-radius: 8px; padding: 10px;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+.auth-submit:disabled { opacity: 0.6; }
+.auth-google {
+  display: flex; align-items: center; justify-content: center; gap: 10px; padding: 9px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); text-decoration: none; font-weight: 500;
+}
+.auth-google svg { width: 18px; height: 18px; }
+.auth-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.auth-or::before, .auth-or::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
+.auth-switch { font-size: 13px; color: var(--muted); text-align: center; }
+.auth-switch button { font: inherit; border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; }
+
+/* ---- Account dialog */
+.modal-scrim { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; padding: 16px; }
+.modal {
+  width: 100%; max-width: 460px; max-height: calc(100dvh - 32px); overflow: auto; background: var(--panel);
+  color: var(--text); border-radius: 12px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; }
+.modal h2 { margin: 0; font-size: 18px; }
+.modal h3 { margin: 20px 0 4px; font-size: 14px; }
+.account-who { margin-top: 10px; }
+.account-name { font-weight: 600; }
+.account-email, .account-help, .token-meta, .token-hint, .token-empty { color: var(--muted); font-size: 13px; }
+.account-help { margin: 0 0 10px; line-height: 1.45; }
+.token-fresh { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.token-fresh code {
+  flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; padding: 8px; border-radius: 6px;
+  background: var(--seg); user-select: all;
+}
+.token-fresh button, .token-new button { font-size: 13px; padding: 8px 12px; flex: none; }
+.token-list { list-style: none; margin: 0; padding: 0; }
+.token-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.token-name { font-size: 14px; }
+.token-list .danger, .logout {
+  font: inherit; font-size: 13px; border: 1px solid var(--line); background: none; border-radius: 6px;
+  padding: 6px 10px; cursor: pointer; color: var(--danger);
+}
+.token-new { display: flex; gap: 8px; margin-top: 8px; }
+.token-new input { flex: 1; min-width: 0; font-size: 14px; padding: 7px 9px; }
+.modal-foot { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; }
+.logout { color: var(--text); }
