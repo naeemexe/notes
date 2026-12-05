@@ -42,9 +42,10 @@ The app has its own login: email + password, or **Continue with Google**. Sessio
 use the app. Only emails in `ALLOWED_EMAILS` can sign up (`*` lets anyone); add a friend's email there and
 `pm2 restart notes`, and they get their own empty notebook.
 
-**API tokens** (for the Collector browser extension or a phone app): click your email at the bottom of the sidebar →
-API tokens → Create token. The token is shown once; paste it into the extension's settings. It is sent as
-`Authorization: Bearer <token>`. Revoke it there if a device is lost.
+**Collector extension / phone app:** log in inside the app with the same email and password. It gets an API token
+(sent as `Authorization: Bearer <token>`) and never stores your password. The tokens are listed under your email at
+the bottom of the sidebar → API tokens, where you can revoke one if a device is lost, or create one by hand to paste
+into an app (needed for accounts that sign in only with Google).
 
 **Google sign-in setup** (once):
 1. https://console.cloud.google.com → create a project (e.g. "Notes").
@@ -62,10 +63,10 @@ If an account already exists with the same email, Google sign-in links to it.
 ### Turning off Cloudflare Access (if you set it up before the app had a login)
 1. Deploy this version (re-run the setup script), fill in `.env`, `pm2 restart notes`.
 2. While Access is still on, open the site, create your account (it receives the existing notes) and check you can
-   log out and back in. Create an API token for the Collector extension.
+   log out and back in.
 3. dash.cloudflare.com → Zero Trust → Access → Applications → `notes.naeemislam.com` → Delete.
    Keep the Tunnel (Networks → Tunnels → notes): it is what makes the site reachable.
-4. In the Collector extension's settings, remove the Cloudflare service token and paste the API token instead.
+4. Reload the Collector extension (edge://extensions) and log in on its Settings page with your Notes email and password.
 
 Re-run the script to update after pulling new code. Check on it with `pm2 status` and `pm2 logs notes`.
 Use one server at a time: once Windows hosts it, stop the Mac server so the two copies don't diverge.

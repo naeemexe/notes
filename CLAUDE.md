@@ -24,6 +24,8 @@ Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http
   request came over https, 30 days, renewed daily), Google OAuth code flow + PKCE with plain fetch, per-user API tokens
   (`Authorization: Bearer nt_…`, can't manage tokens), in-memory rate limits on login/sign-up. Routes: `/api/auth/{config,me,
   signup,login,logout,google,google/callback}`, `/api/tokens` (GET/POST, DELETE `/:id`). Only sha256 of tokens is stored.
+  Apps log in with `POST /api/auth/token {email,password,name}` → `{token}` (exempt from the same-site check, no cookies)
+  and log out with `DELETE /api/auth/token` + Bearer.
 - `src/Auth.tsx` — `Root` (checks `/api/auth/me`, shows login page or app; `api.ts` fires `LOGGED_OUT` on any 401),
   login/sign-up page, `AccountDialog` (API tokens, log out; opened from the email at the bottom of the sidebar).
   `POST /api/collect` is for the Collector browser extension (`~/Projects/extensions/garbage`): adds a bullet at the

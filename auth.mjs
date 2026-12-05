@@ -118,6 +118,17 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
     return user;
   }
 
+  async function newToken(userId, name) {
+    const token = `nt_${rand(32)}`;
+    const t = {
+      id: rand(9), userId, name: String(name || '').trim().slice(0, 60) || 'API token',
+      hash: sha256(token), hint: token.slice(-4), createdAt: Date.now(), lastUsedAt: null,
+    };
+    tokens.push(t);
+    await saveTokens();
+    return { t, token };
+  }
+
   async function startSession(req, res, user, headers = {}) {
     const token = rand(32);
     sessions[sha256(token)] = { userId: user.id, expiresAt: Date.now() + SESSION_MS };
@@ -235,7 +246,9 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
         return send(res, 200, { user: publicUser(user) }, await startSession(req, res, user)), true;
       }
 
-      if (action === 'login' && m === 'POST') {
+      // Apps (browser extension, phone) log in with email + password and get an API token back.
+      // They keep only the token, never the password. DELETE with that token logs the app out.
+      if ((action === 'login' || action === 'token') && m === 'POST') {
         const b = await json(req);
         const email = normEmail(b.email);
         if (limited(`login-ip:${clientIp(req)}`, 30, 15 * 60e3) || limited(`login:${email}`, 10, 15 * 60e3)) return tooMany(res), true;
@@ -246,7 +259,21 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
           return send(res, 401, { error: msg }), true;
         }
         hits.delete(`login:${email}`);
+        if (action === 'token') {
+          const { t, token } = await newToken(user.id, b.name || 'App');
+          return send(res, 200, { token, tokenId: t.id, user: publicUser(user) }), true;
+        }
         return send(res, 200, { user: publicUser(user) }, await startSession(req, res, user)), true;
+      }
+
+      if (action === 'token' && m === 'DELETE') {
+        const auth = String(req.headers.authorization || '');
+        const hash = /^bearer /i.test(auth) ? sha256(auth.slice(7).trim()) : '';
+        const i = hash ? tokens.findIndex((t) => t.hash === hash) : -1;
+        if (i < 0) return send(res, 401, { error: 'unknown token' }), true;
+        tokens.splice(i, 1);
+        await saveTokens();
+        return send(res, 200, { ok: true }), true;
       }
 
       if (action === 'logout' && m === 'POST') {
@@ -285,13 +312,7 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
       }
       if (!action && req.method === 'POST') {
         const b = await json(req);
-        const token = `nt_${rand(32)}`;
-        const t = {
-          id: rand(9), userId: uid, name: String(b.name || '').trim().slice(0, 60) || 'API token',
-          hash: sha256(token), hint: token.slice(-4), createdAt: Date.now(), lastUsedAt: null,
-        };
-        tokens.push(t);
-        await saveTokens();
+        const { t, token } = await newToken(uid, b.name);
         return send(res, 200, { id: t.id, name: t.name, hint: t.hint, createdAt: t.createdAt, lastUsedAt: null, token }), true;
       }
       if (action && req.method === 'DELETE') {

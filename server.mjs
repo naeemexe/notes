@@ -323,7 +323,9 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/') || p.startsWith('/files/')) {
       const parts = p.slice(5).split('/').filter(Boolean);
       if (p.startsWith('/api/') && (parts[0] === 'auth' || parts[0] === 'tokens')) {
-        if (crossSite(req)) return send(res, 403, { error: 'cross-site request' });
+        // /api/auth/token is for apps (other origins) and never uses cookies, so it needs no same-site check.
+        const appRoute = parts[0] === 'auth' && parts[1] === 'token';
+        if (!appRoute && crossSite(req)) return send(res, 403, { error: 'cross-site request' });
         await auth.route(req, res, parts, url);
         return;
       }
