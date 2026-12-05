@@ -14,6 +14,8 @@ Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http
 
 ## Layout
 - `server.mjs` — REST API + static `dist/`. Atomic, per-file queued writes.
+  `POST /api/collect` is for the Collector browser extension (`~/Projects/extensions/garbage`): adds a bullet at the
+  top of the "Collector" page (created on first use; its id is in `data/collector.json`), copies images to `files/`.
 - `src/api.ts` — all fetch calls, `knownRev` per page (sync), `newId()` (no crypto.randomUUID: iPad over http isn't a secure context).
 - `src/App.tsx` — shell: sidebar page tree, toolbar, 4s polling of `/api/pages`, keyboard shortcuts.
 - `src/PageEditor.tsx` — one page: title, BlockNote editor, debounced save, applies remote edits, the **tail zone**.

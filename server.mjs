@@ -79,6 +79,104 @@ async function serveFile(res, file, cache) {
   } catch { return false; }
 }
 
+// ---- Collector: the browser extension POSTs captures to /api/collect; each lands at the top of one page.
+const COLLECTOR_FILE = path.join(DATA, 'collector.json'); // { pageId } of the Collector page
+const COLLECT_KINDS = new Set(['text', 'link', 'image', 'page', 'note']);
+const MAX_IMAGE = 20 * 1024 * 1024;
+const IMAGE_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/svg+xml': '.svg', 'image/avif': '.avif' };
+
+const httpUrl = (u) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
+const clip = (s, n) => String(s ?? '').trim().slice(0, n);
+const txt = (text, styles = {}) => ({ type: 'text', text, styles });
+const lnk = (href, text) => ({ type: 'link', href, content: [txt(text)] });
+const blk = (type, content, children = [], props = {}) => ({
+  id: crypto.randomUUID(), type,
+  props: { backgroundColor: 'default', textColor: 'default', textAlignment: 'left', ...props },
+  ...(content ? { content } : {}), children,
+});
+
+async function collectorPageId() {
+  let id;
+  try { id = JSON.parse(await fsp.readFile(COLLECTOR_FILE, 'utf8')).pageId; } catch { /* first capture */ }
+  if (id && index[id]) return id;
+  id = crypto.randomBytes(12).toString('base64url');
+  index[id] = { id, title: 'Collector', parentId: null, order: Date.now(), icon: '📥', rev: 1, updatedAt: Date.now() };
+  await writeAtomic(path.join(DATA, 'pages', `${id}.json`), '[]');
+  await saveIndex();
+  await writeAtomic(COLLECTOR_FILE, JSON.stringify({ pageId: id }));
+  return id;
+}
+
+// Copy an image into data/files so the capture survives the original disappearing. Falls back to the original URL.
+async function keepImage(src) {
+  try {
+    let buf, type;
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/i.exec(src);
+    if (m) { type = m[1].toLowerCase(); buf = Buffer.from(m[2], 'base64'); }
+    else {
+      if (!httpUrl(src)) return null;
+      const r = await fetch(src, { signal: AbortSignal.timeout(15000) });
+      type = String(r.headers.get('content-type') || '').split(';')[0].toLowerCase();
+      if (!r.ok || !IMAGE_EXT[type] || Number(r.headers.get('content-length') || 0) > MAX_IMAGE) return httpUrl(src);
+      buf = Buffer.from(await r.arrayBuffer());
+    }
+    if (!IMAGE_EXT[type] || buf.length > MAX_IMAGE) return httpUrl(src);
+    const name = `${crypto.randomBytes(10).toString('hex')}${IMAGE_EXT[type]}`;
+    await fsp.writeFile(path.join(DATA, 'files', name), buf);
+    return `/files/${name}`;
+  } catch { return httpUrl(src); }
+}
+
+async function captureBlock(item) {
+  const pageUrl = httpUrl(item.pageUrl);
+  const pageTitle = clip(item.pageTitle, 300) || pageUrl || '';
+  const when = new Date(Number(item.at) || Date.now())
+    .toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  // Gray line under each capture: where it came from and when.
+  const gray = { textColor: 'gray' };
+  const metaContent = item.kind !== 'page' && item.kind !== 'note' && pageUrl
+    ? [txt('from ', gray), lnk(pageUrl, pageTitle), txt(` · ${when}`, gray)]
+    : [txt(when, gray)];
+  const meta = blk('paragraph', metaContent);
+
+  let content = [];
+  const children = [];
+  if (item.kind === 'text' || item.kind === 'note') content = [txt(clip(item.text, 20000))];
+  else if (item.kind === 'page') content = pageUrl ? [lnk(pageUrl, pageTitle)] : [txt(pageTitle)];
+  else if (item.kind === 'link') {
+    const href = httpUrl(item.url);
+    const label = clip(item.text, 300) || href || clip(item.url, 300);
+    content = href ? [lnk(href, label)] : [txt(label)];
+  } else if (item.kind === 'image') {
+    const url = await keepImage(String(item.url || ''));
+    content = [txt(clip(item.text, 300) || 'Image')];
+    if (url) children.push(blk('image', null, [], { url, name: '', caption: '', showPreview: true, previewWidth: 320 }));
+  }
+  if (!content.length || (content[0].type === 'text' && !content[0].text)) content = [txt('(empty)')];
+  children.push(meta);
+  return blk('bulletListItem', content, children);
+}
+
+// One capture at a time, so two quick captures never read the same old page.
+let collectChain = Promise.resolve();
+function collect(item) {
+  const run = collectChain.then(async () => {
+    const id = await collectorPageId();
+    const file = path.join(DATA, 'pages', `${id}.json`);
+    const block = await captureBlock(item);
+    await queues.get(file); // let any pending save of this page land first
+    let blocks = [];
+    try { blocks = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* empty page */ }
+    await writeAtomic(file, JSON.stringify([block, ...blocks])); // newest first
+    index[id].rev += 1;
+    index[id].updatedAt = Date.now();
+    await saveIndex();
+    return index[id];
+  });
+  collectChain = run.catch(() => {});
+  return run;
+}
+
 async function api(req, res, parts) {
   const [kind, id] = parts;
 
@@ -150,6 +248,13 @@ async function api(req, res, parts) {
       }
       return send(res, 200, { ok: true, rev: parsed.pageId ? index[parsed.pageId]?.rev : undefined });
     }
+  }
+
+  if (kind === 'collect' && req.method === 'POST') {
+    const item = JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8'));
+    if (!item || !COLLECT_KINDS.has(item.kind)) return send(res, 400, { error: 'bad kind' });
+    const meta = await collect(item);
+    return send(res, 200, { ok: true, pageId: meta.id, rev: meta.rev });
   }
 
   if (kind === 'files' && req.method === 'POST') {
