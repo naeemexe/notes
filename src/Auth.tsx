@@ -30,10 +30,12 @@ export default function Root() {
 }
 
 function LoginPage({ onLogin }: { onLogin: (u: User) => void }) {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'verify'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [sent, setSent] = useState('');
   const [busy, setBusy] = useState(false);
   const [google, setGoogle] = useState(false);
   const [error, setError] = useState(() => {
@@ -51,12 +53,55 @@ function LoginPage({ onLogin }: { onLogin: (u: User) => void }) {
     setBusy(true);
     setError('');
     try {
-      onLogin(mode === 'login' ? await auth.login(email, password) : await auth.signup(email, password, name));
+      if (mode === 'login') return onLogin(await auth.login(email, password));
+      if (mode === 'verify') return onLogin(await auth.verifySignup(email, code));
+      await auth.signup(email, password, name);
+      setMode('verify');
+      setCode('');
+      setSent(email);
+      setBusy(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   };
+
+  const resend = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await auth.signup(email, password, name);
+      setCode('');
+      setSent(email);
+    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    setBusy(false);
+  };
+
+  if (mode === 'verify') {
+    return (
+      <div className="auth-page">
+        <form className="auth-card" onSubmit={submit}>
+          <div className="auth-brand">✏️ Notes</div>
+          <h1>Check your email</h1>
+          <div className="auth-hint">We sent a 6-digit code to <b>{sent}</b>. It works for 15 minutes.</div>
+          <label>
+            Code
+            <input
+              value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required autoFocus
+            />
+          </label>
+          {error && <div className="auth-error" role="alert">{error}</div>}
+          <button className="auth-submit" disabled={busy || code.length !== 6}>{busy ? '…' : 'Create account'}</button>
+          <div className="auth-switch">
+            <button type="button" onClick={resend} disabled={busy}>Send a new code</button>
+            {' · '}
+            <button type="button" onClick={() => { setMode('signup'); setError(''); }}>Change email</button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   const signup = mode === 'signup';
   return (

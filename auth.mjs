@@ -7,9 +7,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mailConfigured, sendMail } from './mail.mjs';
 
 const SESSION_MS = 30 * 864e5; // 30 days, renewed while in use
 const MIN_PASSWORD = 8;
+const CODE_MS = 15 * 60e3; // a sign-up code is good for 15 minutes...
+const CODE_TRIES = 5; // ...and this many wrong guesses
 const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 
@@ -107,9 +110,10 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
   setInterval(() => { const t = Date.now(); for (const [k, h] of hits) if (h.until < t) hits.delete(k); }, 10 * 60e3).unref();
   const tooMany = (res) => send(res, 429, { error: 'Too many attempts. Try again in a few minutes.' }, { 'retry-after': '900' });
 
-  async function createUser({ email, name, password, googleSub }) {
+  async function createUser({ email, name, password, passwordHash, googleSub }) {
     const user = { id: rand(12), email, name: String(name || '').trim().slice(0, 100) || email.split('@')[0], createdAt: Date.now() };
-    if (password) user.password = await hashPassword(password);
+    if (passwordHash) user.password = passwordHash;
+    else if (password) user.password = await hashPassword(password);
     if (googleSub) user.googleSub = googleSub;
     const first = users.length === 0;
     users.push(user);
@@ -168,6 +172,11 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
     try { return JSON.parse((await readBody(req, limit)).toString('utf8')) || {}; } catch { return {}; }
   };
   const redirect = (res, to, headers = {}) => { res.writeHead(302, { location: to, 'cache-control': 'no-store', ...headers }); res.end(); };
+
+  // ---- Email sign-up waits for a code sent to the address. Kept in memory: a restart just means asking for a new code.
+  /** @type {Map<string, {codeHash:string, passwordHash:string, name:string, until:number, tries:number}>} */
+  const pendingSignups = new Map();
+  setInterval(() => { const t = Date.now(); for (const [k, p] of pendingSignups) if (p.until < t) pendingSignups.delete(k); }, 10 * 60e3).unref();
 
   // ---- Google OAuth 2.0 (authorization code + PKCE). state -> { verifier, until }
   const pendingGoogle = new Map();
@@ -230,7 +239,7 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
         return send(res, who ? 200 : 401, who ? { user: publicUser(who.user) } : { error: 'not logged in' }), true;
       }
 
-      if (action === 'signup' && m === 'POST') {
+      if (action === 'signup' && !extra && m === 'POST') {
         if (limited(`signup:${clientIp(req)}`, 10, 60 * 60e3)) return tooMany(res), true;
         const b = await json(req);
         const email = normEmail(b.email);
@@ -242,7 +251,49 @@ export function createAuth({ dataDir, writeAtomic, send, readBody, onFirstUser }
         const existing = byEmail(email);
         if (existing && existing.password) return send(res, 409, { error: 'An account with this email already exists. Log in instead.' }), true;
         if (existing) return send(res, 409, { error: 'This email signs in with Google. Use “Continue with Google”.' }), true;
-        const user = await createUser({ email, name: b.name, password });
+        // The account is only created once the code mailed to this address comes back (/signup/verify).
+        if (!mailConfigured()) return send(res, 503, { error: 'This server can’t send email yet, so sign-up is off. Use “Continue with Google” if it’s shown.' }), true;
+        if (limited(`signup-mail:${email}`, 5, 60 * 60e3)) return tooMany(res), true;
+        const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+        pendingSignups.set(email, {
+          codeHash: sha256(`${email}:${code}`), passwordHash: await hashPassword(password),
+          name: String(b.name || ''), until: Date.now() + CODE_MS, tries: 0,
+        });
+        try {
+          await sendMail({
+            to: email,
+            subject: `${code} is your Notes sign-up code`,
+            text: `Your code to finish creating your Notes account:\n\n    ${code}\n\nIt works for ${CODE_MS / 60e3} minutes. If you didn't try to sign up, ignore this email: no account is made without the code.\n`,
+          });
+        } catch (e) {
+          console.error('sign-up email failed:', e?.message || e);
+          pendingSignups.delete(email);
+          return send(res, 502, { error: 'Couldn’t send the code email. Try again in a minute.' }), true;
+        }
+        return send(res, 200, { verify: true, email }), true;
+      }
+
+      if (action === 'signup' && extra === 'verify' && m === 'POST') {
+        if (limited(`verify:${clientIp(req)}`, 30, 15 * 60e3)) return tooMany(res), true;
+        const b = await json(req);
+        const email = normEmail(b.email);
+        const p = pendingSignups.get(email);
+        if (!p || p.until < Date.now()) {
+          pendingSignups.delete(email);
+          return send(res, 400, { error: 'That code has expired. Send a new one.' }), true;
+        }
+        const got = Buffer.from(sha256(`${email}:${String(b.code ?? '').replace(/\D/g, '')}`));
+        if (!crypto.timingSafeEqual(got, Buffer.from(p.codeHash))) {
+          if (++p.tries >= CODE_TRIES) {
+            pendingSignups.delete(email);
+            return send(res, 400, { error: 'Too many wrong codes. Send a new one.' }), true;
+          }
+          return send(res, 400, { error: 'That code isn’t right. Check the email and try again.' }), true;
+        }
+        pendingSignups.delete(email);
+        if (byEmail(email)) return send(res, 409, { error: 'An account with this email already exists. Log in instead.' }), true;
+        if (!allowedToSignUp(email)) return send(res, 403, { error: 'Sign-ups are invite-only, and this email isn’t on the list.' }), true;
+        const user = await createUser({ email, name: p.name, passwordHash: p.passwordHash });
         return send(res, 200, { user: publicUser(user) }, await startSession(req, res, user)), true;
       }
 

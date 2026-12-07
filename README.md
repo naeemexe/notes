@@ -38,7 +38,9 @@ The Mac has to be awake with the server running for the iPad to sync.
 
 ## Accounts
 
-The app has its own login: email + password, or **Continue with Google**. Sessions last 30 days and renew while you
+The app has its own login: email + password, or **Continue with Google**. Email sign-up sends a 6-digit code to the
+address first, so it needs `SMTP_USER` / `SMTP_PASS` in `.env` (for Gmail: your address and an app password from
+Google Account → Security → 2-Step Verification → App passwords). Without them, only Google sign-up works. Sessions last 30 days and renew while you
 use the app. Only emails in `ALLOWED_EMAILS` can sign up (`*` lets anyone); add a friend's email there and
 `pm2 restart notes`, and they get their own empty notebook.
 

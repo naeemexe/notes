@@ -52,7 +52,13 @@ export const auth = {
     return ((await r.json()) as { user: User }).user;
   },
   login: (email: string, password: string) => post('/api/auth/login', { email, password }).then((r) => authJson(r)),
-  signup: (email: string, password: string, name: string) => post('/api/auth/signup', { email, password, name }).then((r) => authJson(r)),
+  /** Starts sign-up: the server emails a 6-digit code to `email`. Finish with `verifySignup`. */
+  signup: async (email: string, password: string, name: string) => {
+    const r = await post('/api/auth/signup', { email, password, name });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || `Something went wrong (${r.status}).`);
+  },
+  verifySignup: (email: string, code: string) => post('/api/auth/signup/verify', { email, code }).then((r) => authJson(r)),
   logout: () => post('/api/auth/logout'),
   listTokens: () => fetch('/api/tokens').then((r) => json<ApiToken[]>(r)),
   createToken: (name: string) => post('/api/tokens', { name }).then((r) => json<ApiToken>(r)),

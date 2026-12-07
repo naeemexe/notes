@@ -6,7 +6,7 @@ The app has its own accounts (email+password, Google); each user has a separate 
 
 ## Run
 - `npm start` — build + serve app and API on :5180 (iPad uses http://<mac-ip>:5180). Settings in `.env` (see `.env.example`):
-  `ALLOWED_EMAILS` (who may sign up), `PUBLIC_URL`, `GOOGLE_CLIENT_ID/SECRET`.
+  `ALLOWED_EMAILS` (who may sign up), `PUBLIC_URL`, `GOOGLE_CLIENT_ID/SECRET`, `SMTP_USER/PASS` (+ optional `SMTP_HOST/PORT`, `MAIL_FROM`) for sign-up codes.
 - Local test server: `ALLOWED_EMAILS='*' DATA_DIR=<tmp> PORT=5199 node server.mjs`.
 - Dev: `npm run server` (API :5180) + `npm run dev` (Vite :5173, proxies /api and /files)
 - `npx tsc -b` to typecheck. No tests yet.
@@ -22,7 +22,10 @@ Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http
   files from the top of `data/` (`adoptLegacyData`).
 - `auth.mjs` — accounts: scrypt passwords, sessions (random token in an HttpOnly SameSite=Lax `sid` cookie, Secure when the
   request came over https, 30 days, renewed daily), Google OAuth code flow + PKCE with plain fetch, per-user API tokens
-  (`Authorization: Bearer nt_…`, can't manage tokens), in-memory rate limits on login/sign-up. Routes: `/api/auth/{config,me,
+  (`Authorization: Bearer nt_…`, can't manage tokens), in-memory rate limits on login/sign-up. Email sign-up is two steps:
+  `POST /api/auth/signup` mails a 6-digit code (pending sign-ups live in memory, 15 min, 5 tries), `POST /api/auth/signup/verify`
+  creates the account. No SMTP settings → email sign-up is refused (503).
+- `mail.mjs` — `sendMail()`: minimal SMTP client over node:tls (port 465 = implicit TLS, otherwise STARTTLS), AUTH LOGIN. Routes: `/api/auth/{config,me,
   signup,login,logout,google,google/callback}`, `/api/tokens` (GET/POST, DELETE `/:id`). Only sha256 of tokens is stored.
   Apps log in with `POST /api/auth/token {email,password,name}` → `{token}` (exempt from the same-site check, no cookies)
   and log out with `DELETE /api/auth/token` + Bearer.
