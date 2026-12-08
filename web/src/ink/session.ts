@@ -1,6 +1,6 @@
 import type { Stroke } from './drawStore';
 import { getTools, type InkTool } from './tools';
-import { HL_ALPHA, strokeShape } from './render';
+import { HL_ALPHA, SEG_REACH, inkPathRange, strokeShape } from './render';
 import { inkColor } from '../theme';
 
 /** Something that can receive a stroke drawn in client (viewport) coordinates. */
@@ -13,7 +13,7 @@ export type InkTarget = {
 };
 
 // tip: the latest sample when it was too close to store; drawn live so the line always reaches the pen
-type Live = { points: number[]; meta: Omit<Stroke, 'p'>; scale: number; tip?: number[] };
+type Live = { points: number[]; meta: Omit<Stroke, 'p'>; scale: number; tip?: number[]; chunks: Path2D[]; frozenTo: number };
 
 // ---- full-viewport overlay that shows the stroke while it's being drawn ----
 let overlay: HTMLCanvasElement | null = null;
@@ -40,12 +40,27 @@ function ensureOverlay() {
   resize();
 }
 
+// Finished pieces of a live stroke are built once and kept; each frame only rebuilds the tail.
+// Without this a long fast scribble rebuilt its whole outline every frame and the page stalled.
+const CHUNK = 48; // segments per frozen piece
 function paintOne(l: Live) {
   const ctx = octx!;
   ctx.fillStyle = inkColor(l.meta.c);
   ctx.globalAlpha = l.meta.k === 'hl' ? HL_ALPHA : 1;
+  const size = l.meta.s * l.scale, pr = l.meta.k === 'pen' && !!l.meta.pr;
+  const count = l.points.length / 3;
+  // segments whose shape can no longer change (far enough from the end, tip included)
+  while (count - 1 - SEG_REACH - 1 - l.frozenTo >= CHUNK) {
+    l.chunks.push(inkPathRange(l.points, 3, size, pr, l.frozenTo, l.frozenTo + CHUNK));
+    l.frozenTo += CHUNK;
+  }
   const pts = l.tip ? l.points.concat(l.tip) : l.points;
-  ctx.fill(strokeShape(pts, 3, l.meta.k, l.meta.s * l.scale, !!l.meta.pr));
+  const tail = l.frozenTo ? inkPathRange(pts, 3, size, pr, l.frozenTo, Infinity) : strokeShape(pts, 3, l.meta.k, size, !!l.meta.pr);
+  if (!l.chunks.length) { ctx.fill(tail); return; }
+  const all = new Path2D(); // one fill, so overlapping highlighter pieces don't darken
+  for (const c of l.chunks) all.addPath(c);
+  all.addPath(tail);
+  ctx.fill(all);
 }
 
 function paint() {
@@ -96,7 +111,7 @@ export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
     const meta: Omit<Stroke, 'p'> = tool === 'highlighter'
       ? { k: 'hl', c: t.hlColor, s: t.hlSize / scale, pr: 0 }
       : { k: 'pen', c: t.penColor, s: t.penSize / scale, pr: pressure ? 1 : 0 };
-    const l: Live = { points: [], meta, scale };
+    const l: Live = { points: [], meta, scale, chunks: [], frozenTo: 0 };
     live = l;
     // Positions stay raw (no averaging, so nothing lags behind the pen); samples closer than
     // MIN_DIST px are skipped (sub-pixel noise), and only pressure is averaged so width doesn't flicker.

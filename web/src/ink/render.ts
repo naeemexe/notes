@@ -15,7 +15,10 @@ const STRAIGHT = Math.cos((50 * Math.PI) / 180); // turns sharper than 50° are 
  * Only the last few points depend on samples still to come, so while drawing just the newest
  * bit of line adjusts, by under half a pixel.
  */
-export function densify(x: number[], y: number[], r: number[], size: number) {
+export function densify(x: number[], y: number[], r: number[], size: number,
+  // x/y/r may be a window of a longer stroke: `off` = its first point's index, `total` = stroke length,
+  // and only segments [segFrom, segTo) (window indices) are emitted
+  off = 0, total = x.length, segFrom = 0, segTo = x.length - 1) {
   const n = x.length;
   const sx = x.slice(), sy = y.slice();
   const max = NUDGE;
@@ -24,8 +27,9 @@ export function densify(x: number[], y: number[], r: number[], size: number) {
     const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
     return la > 0 && lb > 0 && (ax * bx + ay * by) / (la * lb) >= STRAIGHT;
   };
-  for (let i = 1; i < n - 1; i++) {
-    let k = Math.min(WINDOW, i, n - 1 - i);
+  for (let i = Math.max(1, segFrom - 1); i < Math.min(n - 1, segTo + 2); i++) {
+    const g = off + i; // index in the whole stroke: the window shrinks at its real ends only
+    let k = Math.min(WINDOW, g, total - 1 - g);
     while (k > 0 && !turnOk(i, k)) k--;
     if (!k) continue;
     let wx = 0, wy = 0, ws = 0;
@@ -40,7 +44,7 @@ export function densify(x: number[], y: number[], r: number[], size: number) {
   }
   const ox: number[] = [], oy: number[] = [], or: number[] = [];
   const step = Math.max(0.5, size * 0.35);
-  for (let i = 0; i < n - 1; i++) {
+  for (let i = segFrom; i < segTo; i++) {
     const i0 = Math.max(0, i - 1), i3 = Math.min(n - 1, i + 2);
     const len = Math.hypot(sx[i + 1] - sx[i], sy[i + 1] - sy[i]);
     const k = Math.max(1, Math.ceil(len / step));
@@ -50,7 +54,7 @@ export function densify(x: number[], y: number[], r: number[], size: number) {
       ox.push(px); oy.push(py); or.push(r[i] + (r[i + 1] - r[i]) * t);
     }
   }
-  ox.push(sx[n - 1]); oy.push(sy[n - 1]); or.push(r[n - 1]);
+  ox.push(sx[segTo]); oy.push(sy[segTo]); or.push(r[segTo]);
   return [ox, oy, or] as const;
 }
 
@@ -74,14 +78,35 @@ function catmullRom(x0: number, y0: number, x1: number, y1: number, x2: number, 
  * after it appears: the live stroke is the final stroke, and peaks stay where the pen turned.
  */
 export function inkPath(p: number[], n: number, size: number, pressure: boolean) {
+  return inkPathRange(p, n, size, pressure, 0, Infinity);
+}
+
+/** Points a segment's shape depends on, on each side (smoothing window + Catmull-Rom neighbours). */
+export const SEG_REACH = WINDOW + 2;
+
+/**
+ * Path for segments [from, to) of the stroke (segment i joins point i to i+1), identical to that
+ * part of the whole stroke's path. Only reads points within SEG_REACH of the range, so a live
+ * stroke can freeze finished pieces and rebuild just its tail each frame.
+ */
+export function inkPathRange(p: number[], n: number, size: number, pressure: boolean, from: number, to: number) {
   const path = new Path2D();
+  const total = Math.floor((p.length + n - 2) / n); // points (last may lack pressure)
+  if (!total) return path;
+  to = Math.min(to, total - 1);
+  const lo = Math.max(0, from - SEG_REACH), hi = Math.min(total - 1, to + SEG_REACH);
   const xs: number[] = [], ys: number[] = [], rs: number[] = [];
-  for (let i = 0; i + 1 < p.length; i += n) {
+  for (let k = lo; k <= hi; k++) {
+    const i = k * n;
     xs.push(p[i]); ys.push(p[i + 1]);
     rs.push(pressure ? Math.max(0.3, size * (0.5 - THINNING * (0.5 - p[i + 2]))) : size / 2);
   }
-  if (!xs.length) return path;
-  const [x, y, r] = xs.length > 2 ? densify(xs, ys, rs, size) : [xs, ys, rs];
+  if (total === 1) {
+    path.moveTo(xs[0] + rs[0], ys[0]);
+    path.arc(xs[0], ys[0], rs[0], 0, Math.PI * 2);
+    return path;
+  }
+  const [x, y, r] = total > 2 ? densify(xs, ys, rs, size, lo, total, from - lo, to - lo) : [xs, ys, rs];
   for (let i = 0; i < x.length; i++) {
     const ri = r[i];
     path.moveTo(x[i] + ri, y[i]);
