@@ -19,7 +19,7 @@ Canvas ink (own renderer, no library) · `server/server.mjs`: zero-dependency No
 Two halves in one repo, joined only by HTTP (`/api/*`, `/files/*`): `server/` (backend, plain Node, no build) and
 `web/` (frontend, Vite root, builds to `web/dist`). The web app never imports from `server/`. One `package.json` at the
 root; `.env`, `data/` and `scripts/` stay at the root too. Other clients (extension, Android app) use the same API.
-- `server/server.mjs` — REST API + static `web/dist/`. Atomic, per-file queued writes. Every `/api/*` and `/files/*` request needs a
+- `server/server.mjs` — REST API + static `web/dist/` (hashed `/assets/` cached for a year; text files brotli/gzip-compressed, cached in memory). Atomic, per-file queued writes. Every `/api/*` and `/files/*` request needs a
   user (except `/api/auth/*`); `storeFor(userId)` gives that user's notebook (`index` + dir), passed to `api()`.
   Cookie-authed writes with a foreign `Origin` are refused. The first account to sign up adopts the old single-notebook
   files from the top of `data/` (`adoptLegacyData`).
@@ -39,15 +39,21 @@ root; `.env`, `data/` and `scripts/` stay at the root too. Other clients (extens
   Body `{kind: text|link|image|page|note, text?, url?, pageUrl?, pageTitle?, at?, chat?}`; `chat` (Android Collector app,
   `~/Projects/apps/collector`; trimmed, leading `#` dropped, 40 chars) prefixes the gray line as `#chat · …`.
 - `web/src/api.ts` — all fetch calls (incl. `auth.*`), `knownRev` per page (sync), `newId()` (no crypto.randomUUID: iPad over http isn't a secure context).
+  LRU page cache: `cachedPage(id, listRev)` only returns a copy at least as new as our saves and the page list; saves drop it first.
+- `web/src/device.ts` — per-device `budget` (iPads/phones/low-RAM get smaller): prefetch count, cached pages, ink points, canvas pixels; `mayPrefetch()` (off on data-saver/2G).
+- `web/src/prefetch.ts` — background prefetch of likely pages (recently opened on this device via localStorage, parent/sub-pages, recently edited), capped by budget; idle-time only, paused while inking or hidden; warms stroke paths.
+- `web/src/blocks.ts` — `drawingIds(blocks)`.
 - `web/src/App.tsx` — shell: sidebar page tree, toolbar, 4s polling of `/api/pages`, keyboard shortcuts.
 - `web/src/PageEditor.tsx` — one page: title, BlockNote editor, debounced save, applies remote edits, the **tail zone**.
 - `web/src/ink/` — ink engine, independent of the editor:
   - `tools.ts` — tool state; `inkToolFor(pointerType)` decides if a pointer inks (Pencil always; mouse in ink mode; finger only if fingerDraw).
-  - `session.ts` — one live stroke on a fixed full-screen overlay canvas, then `target.commit(clientPoints)`. `installStylusGuard` stops Pencil scrolling on `.ink-surface`.
-  - `DrawingBlock.tsx` — BlockNote block (`drawingId` prop only). Converts client→base coords, auto-grows, eraser hit-test, renders in 1024-unit canvas tiles (IntersectionObserver frees off-screen tiles).
+  - `session.ts` — one live stroke on a fixed full-screen overlay canvas, then `target.commit(clientPoints)`. Finished parts of the live stroke are frozen into Path2D chunks (only the tail is rebuilt per frame). Ink is clipped to `target.bounds()` (left/right/top, and below the toolbar): crossing an edge ends the stroke there, re-entering starts a new one. `installStylusGuard` stops Pencil scrolling on `.ink-surface`.
+  - `DrawingBlock.tsx` — BlockNote block (`drawingId` prop only). Converts client→base coords, auto-grows, eraser hit-test, renders in 1024-unit canvas tiles. A fresh tile paint draws strokes top to bottom, one per step; appended strokes are drawn on top instead of repainting.
+  - `tiles.ts` — tile planner: sorts tiles by distance from the screen, paints the nearest within `budget.tilePixels` (on-screen always), frees the rest; re-plans on scroll/resize/content resize. Shared paint queue with a per-frame time budget.
+  - `reveal.ts` — LLM-style reveal of a freshly loaded, on-screen drawing: a front (`--front` mask on `.ink-surface[data-reveal]` + thin backdrop-blur band) moves down only as far as tiles report fully painted. Already-loaded drawings just appear; off-screen tiles fade in when complete.
   - `selection.ts` — lasso selection (stroke refs, so undo/refresh clears it), point-in-lasso, move/resize as one undo step. Selected strokes render on their own layer in `DrawingBlock`, stretched by CSS while dragging.
-  - `drawStore.ts` — drawing cache, ink undo stack, debounced saves, `controllers` registry of mounted drawings.
-  - `render.ts` — points → chain of pressure-sized round dots joined by tangents → cached Path2D. Depends only on earlier points, so live ink never moves. Highlighter drawn under pen.
+  - `drawStore.ts` — drawing cache (LRU, trimmed to `budget.inkPoints`; never drops on-screen, unsaved, loading or undoable drawings), ink undo stack, debounced saves, `controllers` registry of mounted drawings.
+  - `render.ts` — points → smoothed, densified line → one closed outline per stretch between sharp bends (round caps meet as round joins; width follows pressure) → cached Path2D. Taps/dots fall back to round dots joined by tangents. Depends only on nearby points, so live ink never moves. Highlighter under pen (`drawStrokeAnyOrder` uses destination-over so strokes can be painted in y order).
 
 ## Key design decisions
 - Strokes are stored separately from the document (`data/drawings/<id>.json`); the doc only holds a `drawing` block with `drawingId`. Drawing never creates editor transactions.
