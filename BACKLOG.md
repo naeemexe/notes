@@ -16,6 +16,7 @@ Work on one item (or a small group of related ones) per session, then commit.
 - [ ] Search inside page content, not just titles
 
 ## 📋 Later
+- [ ] /api/collect accepts an optional `chat` name (from the Android Collector app) and shows it as "#chat · time" in the gray line
 - [x] Dark mode (toolbar toggle; follows the OS until toggled; black ink shows white)
 - [ ] Drag pages in the sidebar to reorder or nest them
 - [ ] Page icons / emoji
@@ -45,5 +46,6 @@ Work on one item (or a small group of related ones) per session, then commit.
 - [ ] Flashcards generated from notes for exam revision
 
 ## Decisions
+- Decided: the Android Collector app's chats all land on the one Collector page, tagged by chat name
 - Decided: each account has its own notebook (`data/users/<id>/`); the first account to sign up adopts the existing notebook
 - Decided: sign-up is invite-only via `ALLOWED_EMAILS` (`*` opens it to anyone); existing accounts can always log in
