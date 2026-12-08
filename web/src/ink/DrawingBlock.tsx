@@ -4,7 +4,8 @@ import {
   bbox, controllers, DEFAULT_H, getDrawing, loadDrawing, pageCtx, stride, subscribe, updateDrawing,
   type Stroke,
 } from './drawStore';
-import { drawStrokes } from './render';
+import { drawStrokeAnyOrder, drawStrokes } from './render';
+import { beginReveal, Reveal } from './reveal';
 import { paintLater, registerTile, replanTiles, type PaintJob } from './tiles';
 import { useTheme } from '../theme';
 import { startInk } from './session';
@@ -100,9 +101,11 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   const lassoRef = useRef<SVGPathElement>(null);
   const selBoxRef = useRef<HTMLDivElement>(null);
 
-  // The sweep-in animation is for ink arriving on a fresh load; a drawing that was already
-  // loaded (opened before, or prefetched in the background) just appears.
+  // A drawing arriving on a fresh load is revealed top to bottom (reveal.ts); one already loaded
+  // (opened before, or prefetched in the background) just appears.
   const [animate] = useState(() => !getDrawing(id));
+  const [reveal] = useState(() => new Reveal());
+  useLayoutEffect(() => { if (animate) beginReveal(wrapRef.current!, reveal); }, [animate, reveal]);
   useEffect(() => { if (!getDrawing(id)) loadDrawing(id, pageCtx.pageId); }, [id]);
   useEffect(() => { if (tools.tool !== 'lasso') clearSelection(id); }, [tools.tool, id]);
   useEffect(() => () => clearSelection(id), [id]);
@@ -125,6 +128,12 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   const h = d?.h ?? DEFAULT_H;
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
+
+  // start the front once the ink is here and the block has a width; stop it if the block goes away
+  useEffect(() => {
+    if (d && width) reveal.start(wrapRef.current!, () => ({ h: getDrawing(id)?.h ?? DEFAULT_H, scale: scaleRef.current }), TILE);
+  }, [d, width, id, reveal]);
+  useEffect(() => () => reveal.dispose(), [reveal]);
 
   useEffect(() => {
     const el = wrapRef.current!;
@@ -329,10 +338,11 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
         style={{ height: h * scale }}
       >
         {width > 0 && d && Array.from({ length: tiles }, (_, i) => (
-          <Tile key={i} index={i} animate={animate} strokes={unpicked!} scale={scale} width={width} tileH={Math.min(TILE, h - i * TILE)} />
+          <Tile key={i} index={i} reveal={reveal} strokes={unpicked!} scale={scale} width={width} tileH={Math.min(TILE, h - i * TILE)} />
         ))}
         {width > 0 && picked.length > 0 && <SelectionLayer ref={selBoxRef} strokes={picked} scale={scale} />}
         <svg className="ink-lasso"><path ref={lassoRef} /></svg>
+        <div className="ink-reveal-band" />
         {!d && <div className="ink-loading">Loading ink…</div>}
         {d && d.strokes.length === 0 && (
           <div className="ink-hint">{inking ? 'Draw here' : 'Pick the pen (or use Apple Pencil) to draw'}</div>
@@ -351,8 +361,8 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   );
 }
 
-const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }: {
-  index: number; animate: boolean; strokes: Stroke[]; scale: number; width: number; tileH: number;
+const Tile = memo(function Tile({ index, reveal, strokes, scale, width, tileH }: {
+  index: number; reveal: Reveal; strokes: Stroke[]; scale: number; width: number; tileH: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const theme = useTheme(); // ink colors depend on it
@@ -379,7 +389,6 @@ const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }
 
   // what's on the canvas now, so a newly added stroke is drawn on top instead of repainting the tile
   const drawn = useRef<{ strokes: Stroke[]; key: string } | null>(null);
-  const revealed = useRef(false);
 
   useEffect(() => {
     const c = ref.current!;
@@ -403,23 +412,22 @@ const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, -top * dpr * scale);
     const list = strokes.filter(inTile);
     if (prev) { drawStrokes(ctx, list); drawn.current = { strokes, key }; return; } // a repaint (theme, resize, edit): at once
-    // A fresh paint runs in small batches across frames, so the page stays responsive.
-    // Ink on screen on a fresh load sweeps in from the top and un-blurs (once). Any other fresh
-    // paint stays invisible until complete and then fades in: no half-drawn tile ever shows.
-    // Highlighters go first so pen stays on top.
-    const order = list.map((s) => ({ s, y: bbox(s)[1] }))
-      .sort((a, b) => (a.s.k === b.s.k ? a.y - b.y : a.s.k === 'hl' ? -1 : 1)).map((o) => o.s);
-    const sweep = animate && !revealed.current && priority.current === 0;
-    revealed.current = true;
-    if (sweep) c.classList.add('ink-reveal');
-    else c.style.opacity = '0';
+    // A fresh paint runs in small batches across frames, so the page stays responsive, strictly
+    // top to bottom: after each batch everything above the next stroke's top is complete, which
+    // the block's reveal front (reveal.ts) may then show. A tile that isn't part of a reveal stays
+    // invisible until complete and then fades in: no half-drawn tile ever shows.
+    const order = list.map((s) => ({ s, y: bbox(s)[1] })).sort((a, b) => a.y - b.y);
+    if (!(reveal.active && priority.current === 0)) c.style.opacity = '0';
+    reveal.report(index, top, false);
     let i = 0;
     // drawn stays null until the last batch, so an edit mid-way repaints the tile from scratch
     const j: PaintJob = {
       priority: priority.current,
       step: () => {
-        drawStrokes(ctx, order.slice(i, (i += 20)));
-        if (i < order.length) return false;
+        for (const end = Math.min(order.length, i + 20); i < end; i++) drawStrokeAnyOrder(ctx, order[i].s);
+        const done = i >= order.length;
+        reveal.report(index, done ? top + tileH : order[i].y, done);
+        if (!done) return false;
         drawn.current = { strokes, key };
         c.style.opacity = '';
         return true;
@@ -428,7 +436,7 @@ const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }
     job.current = j;
     const cancel = paintLater(j);
     return () => { cancel(); if (job.current === j) job.current = null; };
-  }, [wanted, animate, strokes, scale, width, tileH, index, theme]);
+  }, [wanted, reveal, strokes, scale, width, tileH, index, theme]);
 
   return (
     <canvas

@@ -1,6 +1,9 @@
 :root {
-  --ink-reveal-ms: 900ms; /* first-paint sweep of a drawing */
-  --ink-reveal-blur: 8px;
+  /* a drawing's reveal on a fresh load (reveal.ts): the blurred band at the front, its blur, and
+     how far above the front the ink starts fading out */
+  --ink-reveal-band: 44px;
+  --ink-reveal-blur: 4px;
+  --ink-reveal-fade: 22px;
   --bg: #ffffff;
   --side: #f7f7f5;
   --line: #e9e9e7;
@@ -178,13 +181,21 @@ button { font: inherit; color: inherit; }
 .cur-eraser { cursor: cell; }
 .inking ~ * .page-tail, .page-tail.cur-pen { cursor: crosshair; }
 .ink-tile { position: absolute; left: 0; width: 100%; pointer-events: none; transition: opacity 160ms ease-out; }
-/* a drawing's first paint sweeps in from the top and un-blurs, like a streamed reply */
-.ink-tile.ink-reveal { animation: ink-reveal var(--ink-reveal-ms) ease-out both; }
-@keyframes ink-reveal {
-  from { clip-path: inset(0 0 100% 0); filter: blur(var(--ink-reveal-blur)); opacity: 0.2; }
-  to { clip-path: inset(0 0 0 0); filter: blur(0); opacity: 1; }
+/* reveal of a freshly loaded drawing: shown down to --front (set by reveal.ts), fading out just
+   above it, with a thin blurred band at the front */
+.ink-surface[data-reveal] {
+  --front: 0px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(var(--front) - var(--ink-reveal-fade)), transparent var(--front));
+  mask-image: linear-gradient(to bottom, #000 calc(var(--front) - var(--ink-reveal-fade)), transparent var(--front));
 }
-@media (prefers-reduced-motion: reduce) { .ink-tile.ink-reveal { animation: none; } }
+.ink-reveal-band { display: none; }
+.ink-surface[data-reveal] > .ink-reveal-band {
+  display: block; position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none;
+  top: calc(var(--front) - var(--ink-reveal-band)); height: var(--ink-reveal-band);
+  -webkit-backdrop-filter: blur(var(--ink-reveal-blur)); backdrop-filter: blur(var(--ink-reveal-blur));
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000);
+  mask-image: linear-gradient(to bottom, transparent, #000);
+}
 .cur-lasso { cursor: crosshair; }
 .ink-lasso { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .ink-lasso path { fill: color-mix(in srgb, var(--accent) 8%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }

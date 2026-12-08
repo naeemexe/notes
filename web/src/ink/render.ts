@@ -164,3 +164,17 @@ export function drawStrokes(ctx: CanvasRenderingContext2D, strokes: Stroke[]) {
   ctx.globalAlpha = 1;
   for (const s of strokes) if (s.k === 'pen') { ctx.fillStyle = inkColor(s.c); ctx.fill(strokePath(s)); }
 }
+
+/**
+ * Draw one stroke so that strokes can be drawn in any order (e.g. top to bottom while a drawing
+ * loads) and still look like drawStrokes: a highlighter goes underneath what's already there.
+ */
+export function drawStrokeAnyOrder(ctx: CanvasRenderingContext2D, s: Stroke) {
+  const hl = s.k === 'hl';
+  ctx.globalCompositeOperation = hl ? 'destination-over' : 'source-over';
+  ctx.globalAlpha = hl ? HL_ALPHA : 1;
+  ctx.fillStyle = inkColor(s.c);
+  ctx.fill(strokePath(s));
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+}
