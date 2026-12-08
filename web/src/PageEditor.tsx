@@ -186,7 +186,7 @@ function PageEditor({ page, remoteRev, onTitle }: {
       let creating: Promise<void> = Promise.resolve();
       startInk(e, tool, {
         scale: () => lastDrawing()?.scale() || 1,
-        bounds: () => { const r = (lastDrawing()?.el ?? tail).getBoundingClientRect(); return { left: r.left, right: r.right }; },
+        bounds: () => { const r = (lastDrawing()?.el ?? tail).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top }; },
         // one stroke can commit in pieces (it left the drawing's edge and came back): wait for the
         // block the first piece created instead of making another
         commit: async (points, meta) => {

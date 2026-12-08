@@ -227,7 +227,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
       if (tool === 'lasso') { startLasso(e); return; }
       startInk(e, tool, {
         scale: () => scaleRef.current,
-        bounds: () => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right }; },
+        bounds: () => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top }; },
         onMove: (_cx, cy) => {
           const cur = getDrawing(id);
           if (!cur) return;

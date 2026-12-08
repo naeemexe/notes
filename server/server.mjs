@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
 
@@ -103,15 +104,41 @@ const MIME = {
   '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
 
-async function serveFile(res, file, cache) {
+// Text files (the app's JS/CSS/HTML) go out compressed: the JS bundle is ~1.2 MB raw, ~0.37 MB gzipped.
+// Compressed copies are cached in memory per file + mtime (the built app is small and fixed).
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest']);
+const zcache = new Map(); // file -> { mtime, br, gz }
+async function compressed(file, st, accept) {
+  const enc = /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : null;
+  if (!enc || !COMPRESSIBLE.has(path.extname(file).toLowerCase()) || st.size < 1024) return null;
+  let c = zcache.get(file);
+  if (!c || c.mtime !== st.mtimeMs) { c = { mtime: st.mtimeMs }; zcache.set(file, c); }
+  const key = enc === 'br' ? 'br' : 'gz';
+  if (!c[key]) {
+    const raw = await fsp.readFile(file);
+    c[key] = enc === 'br'
+      ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 } })
+      : zlib.gzipSync(raw, { level: 9 });
+  }
+  return { enc, body: c[key] };
+}
+
+async function serveFile(res, file, cache, req) {
   try {
     const st = await fsp.stat(file);
     if (!st.isFile()) return false;
-    res.writeHead(200, {
+    const headers = {
       'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'content-length': st.size,
       'cache-control': cache ? 'private, max-age=31536000, immutable' : 'no-cache',
-    });
+      vary: 'accept-encoding',
+    };
+    const z = req ? await compressed(file, st, String(req.headers['accept-encoding'] || '')) : null;
+    if (z) {
+      res.writeHead(200, { ...headers, 'content-encoding': z.enc, 'content-length': z.body.length });
+      res.end(req.method === 'HEAD' ? undefined : z.body);
+      return true;
+    }
+    res.writeHead(200, { ...headers, 'content-length': st.size });
     fs.createReadStream(file).pipe(res);
     return true;
   } catch { return false; }
@@ -343,8 +370,8 @@ const server = http.createServer(async (req, res) => {
     }
     // static app
     const rel = path.normalize(p).replace(/^(\.\.[/\\])+/, '');
-    if (rel !== '/' && await serveFile(res, path.join(DIST, rel), rel.startsWith('/assets/'))) return;
-    if (await serveFile(res, path.join(DIST, 'index.html'), false)) return;
+    if (rel !== '/' && await serveFile(res, path.join(DIST, rel), p.startsWith('/assets/'), req)) return;
+    if (await serveFile(res, path.join(DIST, 'index.html'), false, req)) return;
     send(res, 503, 'App not built yet. Run: npm run build');
   } catch (e) {
     console.error(e);

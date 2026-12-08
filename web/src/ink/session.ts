@@ -10,8 +10,8 @@ export type InkTarget = {
   commit(points: number[], meta: Omit<Stroke, 'p'>): void | Promise<void>;
   erase?(clientX: number, clientY: number, first: boolean): void;
   eraseEnd?(): void;
-  /** Ink is kept between these client x's (e.g. a drawing block's edges). */
-  bounds?(): { left: number; right: number };
+  /** Ink is kept inside these client edges (e.g. a drawing block's box; it may grow downwards). */
+  bounds?(): { left: number; right: number; top: number };
 };
 
 // tip: the latest sample when it was too close to store; drawn live so the line always reaches the pen
@@ -113,11 +113,20 @@ export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
     const meta: Omit<Stroke, 'p'> = tool === 'highlighter'
       ? { k: 'hl', c: t.hlColor, s: t.hlSize / scale, pr: 0 }
       : { k: 'pen', c: t.penColor, s: t.penSize / scale, pr: pressure ? 1 : 0 };
-    // Ink stays inside the target's left/right edges: crossing one ends the stroke right at the
-    // edge, and coming back in starts a new stroke there.
-    const edges = target.bounds?.();
-    const inside = (x: number) => !edges || (x >= edges.left && x <= edges.right);
-    const edgeX = (x: number) => (!edges ? x : x < edges.left ? edges.left : edges.right);
+    // Ink stays inside the target's left/right edges and below its top (and below the app toolbar):
+    // crossing one ends the stroke right at the edge, coming back in starts a new stroke there.
+    const b = target.bounds?.();
+    const barBottom = document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? -Infinity;
+    const box = { left: b?.left ?? -Infinity, right: b?.right ?? Infinity, top: Math.max(b?.top ?? -Infinity, barBottom) };
+    const inside = (x: number, y: number) => x >= box.left && x <= box.right && y >= box.top;
+    // where the move from inside point a to outside point b leaves the box
+    const exitAt = (ax: number, ay: number, bx: number, by: number) => {
+      let t = 1;
+      if (bx < box.left) t = Math.min(t, (box.left - ax) / (bx - ax));
+      if (bx > box.right) t = Math.min(t, (box.right - ax) / (bx - ax));
+      if (by < box.top) t = Math.min(t, (box.top - ay) / (by - ay));
+      return [ax + (bx - ax) * t, ay + (by - ay) * t] as const;
+    };
     let l: Live | null = null;
     // Positions stay raw (no averaging, so nothing lags behind the pen); samples closer than
     // MIN_DIST px are skipped (sub-pixel noise), and only pressure is averaged so width doesn't flicker.
@@ -157,18 +166,20 @@ export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
       if (pressure) p += P_SMOOTH * ((ev.pressure || p) - p);
       const px = lastX, py = lastY;
       lastX = x; lastY = y;
-      const cross = (to: number) => py + ((y - py) * (to - px)) / (x - px || 1); // y where the move meets x = to
-      if (!inside(x)) {
-        if (l) { const ex = edgeX(x); l.tip = undefined; push(ex, cross(ex), p); finish(); }
+      if (!inside(x, y)) {
+        if (l) { l.tip = undefined; const [ex, ey] = exitAt(px, py, x, y); push(ex, ey, p); finish(); }
         return;
       }
-      if (!l) { const ex = edgeX(px); begin(inside(px) ? px : ex, inside(px) ? py : cross(ex)); }
+      if (!l) {
+        if (inside(px, py)) begin(px, py);
+        else { const [ex, ey] = exitAt(x, y, px, py); begin(ex, ey); }
+      }
       const pts = l!.points, n = pts.length;
       const d = Math.hypot(x - pts[n - 3], y - pts[n - 2]);
       if (d >= MIN_DIST) { push(x, y, p); l!.tip = undefined; }
       else l!.tip = d > 0 ? [x, y, Math.round(p * 100) / 100] : undefined;
     };
-    if (inside(e.clientX)) begin(e.clientX, e.clientY);
+    if (inside(e.clientX, e.clientY)) begin(e.clientX, e.clientY);
     recent.push(Math.round(e.clientX * 10) / 10, Math.round(e.clientY * 10) / 10);
     schedulePaint();
     let moveRaf = 0, lastMoveY = 0;
