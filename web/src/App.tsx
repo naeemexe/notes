@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { api, newId, type PageMeta, type User } from './api';
 import { AccountDialog } from './Auth';
 import { PageView } from './PageEditor';
+import { prefetchPages } from './prefetch';
 import { canUndo, onUndoChange, undo } from './ink/drawStore';
 import { deleteSelection } from './ink/selection';
 import { installStylusGuard } from './ink/session';
@@ -28,6 +29,7 @@ export default function App({ user, onLogout }: { user: User; onLogout: () => vo
       const list = await api.listPages();
       setPages(list);
       setOffline(false);
+      prefetchPages(list); // fetch the other pages in the background (skips ones already fresh)
       return list;
     } catch {
       setOffline(true);

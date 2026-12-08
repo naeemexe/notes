@@ -78,14 +78,25 @@ const bumpRev = (id: string, rev?: number) => {
   if (rev && rev > (knownRev.get(id) || 0)) knownRev.set(id, rev);
 };
 
+// Pages fetched this session (opened or prefetched in the background). A copy is only used while
+// it's the newest rev we know of: our own saves and other devices' edits make it stale.
+const pageCache = new Map<string, PageFull>();
+// `listRev`: the rev in the latest page list (newer if another device edited it).
+export function cachedPage(id: string, listRev = 0) {
+  const p = pageCache.get(id);
+  return p && p.rev >= Math.max(knownRev.get(id) || 0, listRev) ? p : undefined;
+}
+
 export const api = {
   listPages: () => fetch('/api/pages').then((r) => json<PageMeta[]>(r)),
   getPage: async (id: string) => {
     const p = await fetch(`/api/pages/${id}`).then((r) => json<PageFull>(r));
     bumpRev(id, p.rev);
+    pageCache.set(id, p);
     return p;
   },
   savePage: async (id: string, body: Partial<Omit<PageFull, 'id' | 'rev' | 'updatedAt'>>, keepalive = false) => {
+    pageCache.delete(id); // before the request: going back to the page mid-save must not show the old copy
     const meta = await fetch(`/api/pages/${id}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -102,6 +113,7 @@ export const api = {
     return json<unknown>(r);
   },
   saveDrawing: async (id: string, body: string, pageId: string, keepalive = false) => {
+    pageCache.delete(pageId);
     const res = await fetch(`/api/drawings/${id}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },

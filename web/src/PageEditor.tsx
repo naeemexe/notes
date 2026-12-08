@@ -19,7 +19,7 @@ import {
   multiColumnDropCursor,
   withMultiColumn,
 } from '@blocknote/xl-multi-column';
-import { api, knownRev, newId, type PageFull } from './api';
+import { api, cachedPage, knownRev, newId, type PageFull } from './api';
 import { DrawingBlock } from './ink/DrawingBlock';
 import {
   controllers, createDrawing, DEFAULT_H, flushDrawings, hasPendingDrawings, pageCtx, refreshDrawings,
@@ -47,7 +47,7 @@ function mergeByGroup(items: Omit<DefaultReactSuggestionItem, 'key'>[]) {
   return order.flatMap((g) => groups.get(g)!);
 }
 
-function drawingIds(blocks: Block[], out: string[] = []) {
+export function drawingIds(blocks: Block[], out: string[] = []) {
   for (const b of blocks) {
     if (b.type === 'drawing') out.push((b.props as { drawingId: string }).drawingId || b.id);
     if (b.children?.length) drawingIds(b.children as Block[], out);
@@ -74,16 +74,20 @@ export function PageView({ pageId, remoteRev, onTitle }: {
   remoteRev: number;
   onTitle: (id: string, title: string) => void;
 }) {
-  const [page, setPage] = useState<PageFull | null>(null);
+  // a page already fetched (opened before, or prefetched in the background) opens at once
+  const [page, setPage] = useState<PageFull | null>(() => cachedPage(pageId, remoteRev) ?? null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let alive = true;
-    setPage(null);
     setError('');
     pageCtx.pageId = pageId;
+    const hit = cachedPage(pageId, remoteRev);
+    if (hit) { setPage(hit); return; }
+    setPage(null);
     api.getPage(pageId).then((p) => alive && setPage(p)).catch((e) => alive && setError(String(e)));
     return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteRev changes are handled by PageEditor
   }, [pageId]);
 
   if (error) return <div className="page-msg">Couldn’t load this page. {error}</div>;

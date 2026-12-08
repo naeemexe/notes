@@ -19,6 +19,9 @@ const TILE = 1024;
 // First paints of drawing tiles share the frame: each job draws for up to PAINT_BUDGET_MS per frame,
 // oldest (top-most) first, so a big notebook fills in downwards instead of freezing the page.
 const PAINT_BUDGET_MS = 8;
+// Tiles within this many px of the screen are painted (ahead of scrolling) and kept; further ones
+// are freed to save memory.
+const KEEP_PX = 2500;
 const paintJobs: (() => boolean)[] = [];
 let paintRaf = 0;
 function runPaintJobs() {
@@ -28,8 +31,8 @@ function runPaintJobs() {
   if (paintJobs.length) paintRaf = requestAnimationFrame(runPaintJobs);
 }
 /** Run job once a frame until it returns true; returns a cancel function. */
-function paintLater(job: () => boolean) {
-  paintJobs.push(job);
+function paintLater(job: () => boolean, urgent = false) {
+  if (urgent) paintJobs.unshift(job); else paintJobs.push(job);
   if (!paintRaf) paintRaf = requestAnimationFrame(runPaintJobs);
   return () => { const k = paintJobs.indexOf(job); if (k >= 0) paintJobs.splice(k, 1); };
 }
@@ -116,6 +119,9 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   const lassoRef = useRef<SVGPathElement>(null);
   const selBoxRef = useRef<HTMLDivElement>(null);
 
+  // The sweep-in animation is for ink arriving on a fresh load; a drawing that was already
+  // loaded (opened before, or prefetched in the background) just appears.
+  const [animate] = useState(() => !getDrawing(id));
   useEffect(() => { if (!getDrawing(id)) loadDrawing(id, pageCtx.pageId); }, [id]);
   useEffect(() => { if (tools.tool !== 'lasso') clearSelection(id); }, [tools.tool, id]);
   useEffect(() => () => clearSelection(id), [id]);
@@ -342,7 +348,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
         style={{ height: h * scale }}
       >
         {width > 0 && d && Array.from({ length: tiles }, (_, i) => (
-          <Tile key={i} index={i} strokes={unpicked!} scale={scale} width={width} tileH={Math.min(TILE, h - i * TILE)} />
+          <Tile key={i} index={i} animate={animate} strokes={unpicked!} scale={scale} width={width} tileH={Math.min(TILE, h - i * TILE)} />
         ))}
         {width > 0 && picked.length > 0 && <SelectionLayer ref={selBoxRef} strokes={picked} scale={scale} />}
         <svg className="ink-lasso"><path ref={lassoRef} /></svg>
@@ -364,15 +370,15 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
   );
 }
 
-const Tile = memo(function Tile({ index, strokes, scale, width, tileH }: {
-  index: number; strokes: Stroke[]; scale: number; width: number; tileH: number;
+const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }: {
+  index: number; animate: boolean; strokes: Stroke[]; scale: number; width: number; tileH: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
   const theme = useTheme(); // ink colors depend on it
 
   useEffect(() => {
-    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), { rootMargin: '800px 0px' });
+    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), { rootMargin: `${KEEP_PX}px 0px` });
     io.observe(ref.current!);
     return () => io.disconnect();
   }, []);
@@ -407,10 +413,12 @@ const Tile = memo(function Tile({ index, strokes, scale, width, tileH }: {
     // while the canvas sweeps in from the top and un-blurs. Highlighters go first so pen stays on top.
     const order = list.map((s) => ({ s, y: bbox(s)[1] }))
       .sort((a, b) => (a.s.k === b.s.k ? a.y - b.y : a.s.k === 'hl' ? -1 : 1)).map((o) => o.s);
-    if (!revealed.current) { // sweep only the first time, not each time it scrolls back into view
+    if (animate && !revealed.current) { // sweep only on a fresh load, once
       revealed.current = true;
       c.classList.add('ink-reveal');
     }
+    const r = c.getBoundingClientRect();
+    const onScreen = r.bottom > 0 && r.top < window.innerHeight;
     let i = 0;
     // drawn stays null until the last batch, so an edit mid-way repaints the tile from scratch
     return paintLater(() => {
@@ -419,8 +427,8 @@ const Tile = memo(function Tile({ index, strokes, scale, width, tileH }: {
       if (i < order.length) return false;
       drawn.current = { strokes, key };
       return true;
-    });
-  }, [visible, strokes, scale, width, tileH, index, theme]);
+    }, onScreen); // on-screen tiles first, the ones ahead of the scroll in the background
+  }, [visible, animate, strokes, scale, width, tileH, index, theme]);
 
   return (
     <canvas
