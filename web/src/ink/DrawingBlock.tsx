@@ -15,6 +15,24 @@ import {
 
 /** Height of one canvas tile in base units. Tiling keeps us under iPad canvas size limits for very long drawings. */
 const TILE = 1024;
+
+// First paints of drawing tiles share the frame: each job draws for up to PAINT_BUDGET_MS per frame,
+// oldest (top-most) first, so a big notebook fills in downwards instead of freezing the page.
+const PAINT_BUDGET_MS = 8;
+const paintJobs: (() => boolean)[] = [];
+let paintRaf = 0;
+function runPaintJobs() {
+  paintRaf = 0;
+  const end = performance.now() + PAINT_BUDGET_MS;
+  while (paintJobs.length && performance.now() < end) if (paintJobs[0]()) paintJobs.shift();
+  if (paintJobs.length) paintRaf = requestAnimationFrame(runPaintJobs);
+}
+/** Run job once a frame until it returns true; returns a cancel function. */
+function paintLater(job: () => boolean) {
+  paintJobs.push(job);
+  if (!paintRaf) paintRaf = requestAnimationFrame(runPaintJobs);
+  return () => { const k = paintJobs.indexOf(job); if (k >= 0) paintJobs.splice(k, 1); };
+}
 /** Spacing of the paper dots in screen px (background-size of .ink-surface in index.css). */
 const DOT = 24;
 /** Dot rows kept free below the lowest ink: the drawing grows and shrinks to keep exactly this much room. */
@@ -361,6 +379,7 @@ const Tile = memo(function Tile({ index, strokes, scale, width, tileH }: {
 
   // what's on the canvas now, so a newly added stroke is drawn on top instead of repainting the tile
   const drawn = useRef<{ strokes: Stroke[]; key: string } | null>(null);
+  const revealed = useRef(false);
 
   useEffect(() => {
     const c = ref.current!;
@@ -382,8 +401,25 @@ const Tile = memo(function Tile({ index, strokes, scale, width, tileH }: {
     c.height = Math.max(1, Math.round(tileH * scale * dpr));
     const ctx = c.getContext('2d')!;
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, -top * dpr * scale);
-    drawStrokes(ctx, strokes.filter(inTile));
-    drawn.current = { strokes, key };
+    const list = strokes.filter(inTile);
+    if (prev) { drawStrokes(ctx, list); drawn.current = { strokes, key }; return; } // a repaint (theme, resize, edit): at once
+    // First paint: top to bottom in small batches across frames (the page stays responsive),
+    // while the canvas sweeps in from the top and un-blurs. Highlighters go first so pen stays on top.
+    const order = list.map((s) => ({ s, y: bbox(s)[1] }))
+      .sort((a, b) => (a.s.k === b.s.k ? a.y - b.y : a.s.k === 'hl' ? -1 : 1)).map((o) => o.s);
+    if (!revealed.current) { // sweep only the first time, not each time it scrolls back into view
+      revealed.current = true;
+      c.classList.add('ink-reveal');
+    }
+    let i = 0;
+    // drawn stays null until the last batch, so an edit mid-way repaints the tile from scratch
+    return paintLater(() => {
+      const end = performance.now() + PAINT_BUDGET_MS;
+      while (i < order.length && performance.now() < end) drawStrokes(ctx, order.slice(i, (i += 20)));
+      if (i < order.length) return false;
+      drawn.current = { strokes, key };
+      return true;
+    });
   }, [visible, strokes, scale, width, tileH, index, theme]);
 
   return (

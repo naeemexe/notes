@@ -1,4 +1,6 @@
 :root {
+  --ink-reveal-ms: 900ms; /* first-paint sweep of a drawing */
+  --ink-reveal-blur: 8px;
   --bg: #ffffff;
   --side: #f7f7f5;
   --line: #e9e9e7;
@@ -176,6 +178,13 @@ button { font: inherit; color: inherit; }
 .cur-eraser { cursor: cell; }
 .inking ~ * .page-tail, .page-tail.cur-pen { cursor: crosshair; }
 .ink-tile { position: absolute; left: 0; width: 100%; pointer-events: none; }
+/* a drawing's first paint sweeps in from the top and un-blurs, like a streamed reply */
+.ink-tile.ink-reveal { animation: ink-reveal var(--ink-reveal-ms) ease-out both; }
+@keyframes ink-reveal {
+  from { clip-path: inset(0 0 100% 0); filter: blur(var(--ink-reveal-blur)); opacity: 0.2; }
+  to { clip-path: inset(0 0 0 0); filter: blur(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .ink-tile.ink-reveal { animation: none; } }
 .cur-lasso { cursor: crosshair; }
 .ink-lasso { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .ink-lasso path { fill: color-mix(in srgb, var(--accent) 8%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
