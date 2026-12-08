@@ -169,11 +169,13 @@ async function captureBlock(s, item) {
   const pageTitle = clip(item.pageTitle, 300) || pageUrl || '';
   const when = new Date(Number(item.at) || Date.now())
     .toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  // Gray line under each capture: where it came from and when.
+  // Gray line under each capture: which chat (Android app), where it came from, and when.
   const gray = { textColor: 'gray' };
+  const chat = clip(String(item.chat ?? '').replace(/^#+/, '').replace(/\s+/g, ' '), 40);
+  const tag = chat ? `#${chat} · ` : '';
   const metaContent = item.kind !== 'page' && item.kind !== 'note' && pageUrl
-    ? [txt('from ', gray), lnk(pageUrl, pageTitle), txt(` · ${when}`, gray)]
-    : [txt(when, gray)];
+    ? [txt(`${tag}from `, gray), lnk(pageUrl, pageTitle), txt(` · ${when}`, gray)]
+    : [txt(`${tag}${when}`, gray)];
   const meta = blk('paragraph', metaContent);
 
   let content = [];

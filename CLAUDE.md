@@ -33,6 +33,8 @@ Canvas ink (own renderer, no library) · `server.mjs`: zero-dependency Node http
   login/sign-up page, `AccountDialog` (API tokens, log out; opened from the email at the bottom of the sidebar).
   `POST /api/collect` is for the Collector browser extension (`~/Projects/extensions/garbage`): adds a bullet at the
   top of the "Collector" page (created on first use; its id is in `data/collector.json`), copies images to `files/`.
+  Body `{kind: text|link|image|page|note, text?, url?, pageUrl?, pageTitle?, at?, chat?}`; `chat` (Android Collector app,
+  `~/Projects/apps/collector`; trimmed, leading `#` dropped, 40 chars) prefixes the gray line as `#chat · …`.
 - `src/api.ts` — all fetch calls (incl. `auth.*`), `knownRev` per page (sync), `newId()` (no crypto.randomUUID: iPad over http isn't a secure context).
 - `src/App.tsx` — shell: sidebar page tree, toolbar, 4s polling of `/api/pages`, keyboard shortcuts.
 - `src/PageEditor.tsx` — one page: title, BlockNote editor, debounced save, applies remote edits, the **tail zone**.
