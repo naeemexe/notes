@@ -4,7 +4,11 @@ import { inkColor } from '../theme';
 export const HL_ALPHA = 0.38;
 const THINNING = 0.55; // how much pressure changes pen width
 const NUDGE = 0.4; // max smoothing shift in px (iPad reports positions in 0.5 px steps)
-const WINDOW = 4; // neighbours each side used for smoothing
+const WINDOW = 4;
+// Curve subdivision: a sample every max(STEP_MIN, size * STEP_K) base px. Shorter steps only add work.
+const STEP_MIN = 1.2, STEP_K = 0.5;
+// Joins turning less than this skip their round dot: the gap it fills is under ~0.15 of the radius.
+const SMOOTH_JOIN = Math.cos((8 * Math.PI) / 180); // neighbours each side used for smoothing
 const STRAIGHT = Math.cos((50 * Math.PI) / 180); // turns sharper than 50° are left exactly as drawn
 
 /**
@@ -43,7 +47,7 @@ export function densify(x: number[], y: number[], r: number[], size: number,
     sx[i] += dx; sy[i] += dy;
   }
   const ox: number[] = [], oy: number[] = [], or: number[] = [];
-  const step = Math.max(0.5, size * 0.35);
+  const step = Math.max(STEP_MIN, size * STEP_K);
   for (let i = segFrom; i < segTo; i++) {
     const i0 = Math.max(0, i - 1), i3 = Math.min(n - 1, i + 2);
     const len = Math.hypot(sx[i + 1] - sx[i], sy[i + 1] - sy[i]);
@@ -109,8 +113,18 @@ export function inkPathRange(p: number[], n: number, size: number, pressure: boo
   const [x, y, r] = total > 2 ? densify(xs, ys, rs, size, lo, total, from - lo, to - lo) : [xs, ys, rs];
   for (let i = 0; i < x.length; i++) {
     const ri = r[i];
-    path.moveTo(x[i] + ri, y[i]);
-    path.arc(x[i], y[i], ri, 0, Math.PI * 2);
+    // a round dot at the ends and wherever the line bends; along gentle curves the
+    // tangent quads already meet and the dot only costs time
+    let dot = i === 0 || i === x.length - 1;
+    if (!dot) {
+      const ax = x[i] - x[i - 1], ay = y[i] - y[i - 1], bx = x[i + 1] - x[i], by = y[i + 1] - y[i];
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      dot = !(la > 0 && lb > 0 && (ax * bx + ay * by) / (la * lb) >= SMOOTH_JOIN);
+    }
+    if (dot) {
+      path.moveTo(x[i] + ri, y[i]);
+      path.arc(x[i], y[i], ri, 0, Math.PI * 2);
+    }
     if (i + 1 >= x.length) break;
     const rj = r[i + 1];
     const dx = x[i + 1] - x[i], dy = y[i + 1] - y[i], d = Math.hypot(dx, dy);
