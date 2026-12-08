@@ -183,11 +183,18 @@ function PageEditor({ page, remoteRev, onTitle }: {
         const b = lastBlock();
         return b?.type === 'drawing' ? controllers.get((b.props as { drawingId: string }).drawingId || b.id) : undefined;
       };
+      let creating: Promise<void> = Promise.resolve();
       startInk(e, tool, {
         scale: () => lastDrawing()?.scale() || 1,
+        bounds: () => { const r = (lastDrawing()?.el ?? tail).getBoundingClientRect(); return { left: r.left, right: r.right }; },
+        // one stroke can commit in pieces (it left the drawing's edge and came back): wait for the
+        // block the first piece created instead of making another
         commit: async (points, meta) => {
+          await creating;
           const existing = lastDrawing();
           if (existing) { existing.commitClient(points, meta); return; }
+          let done!: () => void;
+          creating = new Promise<void>((r) => { done = r; });
           const did = newId();
           createDrawing({ id: did, pageId: id, w: 0, h: DEFAULT_H, strokes: [] });
           const block = { type: 'drawing' as const, props: { drawingId: did } };
@@ -196,6 +203,7 @@ function PageEditor({ page, remoteRev, onTitle }: {
           else editor.insertBlocks([block], last, 'after');
           const ctrl = await waitFor(() => controllers.get(did));
           ctrl?.commitClient(points, meta);
+          done();
         },
       });
     };

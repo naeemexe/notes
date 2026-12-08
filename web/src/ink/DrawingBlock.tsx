@@ -227,6 +227,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
       if (tool === 'lasso') { startLasso(e); return; }
       startInk(e, tool, {
         scale: () => scaleRef.current,
+        bounds: () => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right }; },
         onMove: (_cx, cy) => {
           const cur = getDrawing(id);
           if (!cur) return;
@@ -358,16 +359,31 @@ const Tile = memo(function Tile({ index, strokes, scale, width, tileH }: {
     return () => io.disconnect();
   }, []);
 
+  // what's on the canvas now, so a newly added stroke is drawn on top instead of repainting the tile
+  const drawn = useRef<{ strokes: Stroke[]; key: string } | null>(null);
+
   useEffect(() => {
     const c = ref.current!;
-    if (!visible) { c.width = 0; c.height = 0; return; } // free GPU memory off-screen
+    if (!visible) { c.width = 0; c.height = 0; drawn.current = null; return; } // free GPU memory off-screen
     const dpr = window.devicePixelRatio || 1;
+    const top = index * TILE;
+    const inTile = (s: Stroke) => { const b = bbox(s); return b[3] >= top && b[1] <= top + tileH; };
+    const key = `${dpr}|${scale}|${width}|${tileH}|${theme}`;
+    const prev = drawn.current;
+    // only appended strokes? (not when the new ones include highlighter: it must stay under the pen)
+    if (prev && prev.key === key && strokes.length > prev.strokes.length &&
+      prev.strokes.every((s, i) => strokes[i] === s) &&
+      (strokes.slice(prev.strokes.length).every((s) => s.k === 'pen') || !prev.strokes.some((s) => s.k === 'pen'))) {
+      drawStrokes(c.getContext('2d')!, strokes.slice(prev.strokes.length).filter(inTile));
+      drawn.current = { strokes, key };
+      return;
+    }
     c.width = Math.round(width * dpr);
     c.height = Math.max(1, Math.round(tileH * scale * dpr));
     const ctx = c.getContext('2d')!;
-    const top = index * TILE;
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, -top * dpr * scale);
-    drawStrokes(ctx, strokes.filter((s) => { const b = bbox(s); return b[3] >= top && b[1] <= top + tileH; }));
+    drawStrokes(ctx, strokes.filter(inTile));
+    drawn.current = { strokes, key };
   }, [visible, strokes, scale, width, tileH, index, theme]);
 
   return (

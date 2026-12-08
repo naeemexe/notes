@@ -10,6 +10,8 @@ export type InkTarget = {
   commit(points: number[], meta: Omit<Stroke, 'p'>): void | Promise<void>;
   erase?(clientX: number, clientY: number, first: boolean): void;
   eraseEnd?(): void;
+  /** Ink is kept between these client x's (e.g. a drawing block's edges). */
+  bounds?(): { left: number; right: number };
 };
 
 // tip: the latest sample when it was too close to store; drawn live so the line always reaches the pen
@@ -111,51 +113,78 @@ export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
     const meta: Omit<Stroke, 'p'> = tool === 'highlighter'
       ? { k: 'hl', c: t.hlColor, s: t.hlSize / scale, pr: 0 }
       : { k: 'pen', c: t.penColor, s: t.penSize / scale, pr: pressure ? 1 : 0 };
-    const l: Live = { points: [], meta, scale, chunks: [], frozenTo: 0 };
-    live = l;
+    // Ink stays inside the target's left/right edges: crossing one ends the stroke right at the
+    // edge, and coming back in starts a new stroke there.
+    const edges = target.bounds?.();
+    const inside = (x: number) => !edges || (x >= edges.left && x <= edges.right);
+    const edgeX = (x: number) => (!edges ? x : x < edges.left ? edges.left : edges.right);
+    let l: Live | null = null;
     // Positions stay raw (no averaging, so nothing lags behind the pen); samples closer than
     // MIN_DIST px are skipped (sub-pixel noise), and only pressure is averaged so width doesn't flicker.
     let p = pressure ? e.pressure || 0.5 : 0.5;
     const push = (x: number, y: number, pr: number) => {
-      l.points.push(Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(pr * 100) / 100);
+      l!.points.push(Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(pr * 100) / 100);
+    };
+    const begin = (x: number, y: number) => {
+      l = { points: [], meta, scale, chunks: [], frozenTo: 0 };
+      live = l;
+      push(x, y, p);
+    };
+    const finish = () => {
+      const s = l;
+      if (!s) return;
+      l = null;
+      live = null;
+      if (s.tip) s.points.push(...s.tip); // end exactly where the line was drawn
+      s.tip = undefined;
+      if (s.points.length === 3) s.points.push(s.points[0] + 0.5, s.points[1] + 0.5, s.points[2]); // a dot
+      pending.add(s);
+      Promise.resolve(target.commit(s.points, meta)).finally(() => {
+        // let the committed stroke paint in its block before removing the preview
+        requestAnimationFrame(() => requestAnimationFrame(() => { pending.delete(s); schedulePaint(); }));
+      });
     };
     // iPad Safari re-sends samples it already delivered in later coalesced batches. Each one is
     // a step backwards, which used to show as beads along the line.
     // They repeat an earlier position exactly, so skip any sample we've recently seen.
     const recent: number[] = [];
+    let lastX = e.clientX, lastY = e.clientY;
     const add = (ev: PointerEvent) => {
       const x = Math.round(ev.clientX * 10) / 10, y = Math.round(ev.clientY * 10) / 10;
       for (let i = 0; i < recent.length; i += 2) if (recent[i] === x && recent[i + 1] === y) return;
       recent.push(x, y);
       if (recent.length > 64) recent.splice(0, 2);
       if (pressure) p += P_SMOOTH * ((ev.pressure || p) - p);
-      const n = l.points.length;
-      const d = Math.hypot(x - l.points[n - 3], y - l.points[n - 2]);
-      if (d >= MIN_DIST) { push(x, y, p); l.tip = undefined; }
-      else l.tip = d > 0 ? [x, y, Math.round(p * 100) / 100] : undefined;
+      const px = lastX, py = lastY;
+      lastX = x; lastY = y;
+      const cross = (to: number) => py + ((y - py) * (to - px)) / (x - px || 1); // y where the move meets x = to
+      if (!inside(x)) {
+        if (l) { const ex = edgeX(x); l.tip = undefined; push(ex, cross(ex), p); finish(); }
+        return;
+      }
+      if (!l) { const ex = edgeX(px); begin(inside(px) ? px : ex, inside(px) ? py : cross(ex)); }
+      const pts = l!.points, n = pts.length;
+      const d = Math.hypot(x - pts[n - 3], y - pts[n - 2]);
+      if (d >= MIN_DIST) { push(x, y, p); l!.tip = undefined; }
+      else l!.tip = d > 0 ? [x, y, Math.round(p * 100) / 100] : undefined;
     };
-    push(e.clientX, e.clientY, p);
-    recent.push(l.points[0], l.points[1]);
+    if (inside(e.clientX)) begin(e.clientX, e.clientY);
+    recent.push(Math.round(e.clientX * 10) / 10, Math.round(e.clientY * 10) / 10);
     schedulePaint();
+    let moveRaf = 0, lastMoveY = 0;
     move = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointer) return;
       const evs = ev.getCoalescedEvents?.() || [];
       for (const c of evs.length ? evs : [ev]) add(c);
-      target.onMove?.(ev.clientX, ev.clientY);
+      // growing the drawing re-renders it: at most once a frame
+      lastMoveY = ev.clientY;
+      if (!moveRaf) moveRaf = requestAnimationFrame(() => { moveRaf = 0; target.onMove?.(ev.clientX, lastMoveY); });
       schedulePaint();
     };
     up = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointer) return;
       end();
-      live = null;
-      if (l.tip) l.points.push(...l.tip); // end exactly where the line was drawn
-      l.tip = undefined;
-      if (l.points.length === 3) l.points.push(l.points[0] + 0.5, l.points[1] + 0.5, l.points[2]); // a dot
-      pending.add(l);
-      Promise.resolve(target.commit(l.points, meta)).finally(() => {
-        // let the committed stroke paint in its block before removing the preview
-        requestAnimationFrame(() => requestAnimationFrame(() => { pending.delete(l); schedulePaint(); }));
-      });
+      finish();
       schedulePaint();
     };
   }
