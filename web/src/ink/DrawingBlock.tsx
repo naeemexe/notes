@@ -8,7 +8,7 @@ import { drawStrokeAnyOrder, drawStrokes } from './render';
 import { beginReveal, Reveal } from './reveal';
 import { paintLater, registerTile, replanTiles, type PaintJob } from './tiles';
 import { useTheme } from '../theme';
-import { startInk } from './session';
+import { holdScroll, startInk } from './session';
 import { inkToolFor, useTools } from './tools';
 import {
   clearSelection, deleteSelection, getSelection, selectedStrokes, setSelection, strokesInLasso,
@@ -165,6 +165,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
       const cur = getDrawing(id);
       if (!cur) return;
       const pid = e.pointerId;
+      const releaseScroll = holdScroll(); // the lasso is drawn in page coords: keep the page still
       const s = scaleRef.current;
       const [sx, sy] = toBase(e.clientX, e.clientY);
       const picked = selectedStrokes(cur.strokes, getSelection(), id);
@@ -212,6 +213,7 @@ function DrawingView({ id, onDelete }: { id: string; onDelete: () => void }) {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
+        releaseScroll();
         if (mode === 'lasso') {
           lassoRef.current?.setAttribute('d', '');
           const d = getDrawing(id);

@@ -84,10 +84,39 @@ const P_SMOOTH = 0.35; // weight of each new pressure sample
 let activePointer: number | null = null;
 export const isInking = () => activePointer !== null;
 
+// ---- no scrolling during a pen/eraser/lasso gesture ----
+// Live ink is drawn in screen coordinates and placed on the page at release, so a page scrolling
+// underneath (mouse wheel, trackpad, or trackpad momentum from just before) would make the stroke
+// float and then land somewhere else. Wheel events are cancelled and any scroll that still happens
+// (keyboard, momentum the browser won't cancel) is undone.
+let holds = 0;
+const frozen = new Map<Element, number>(); // scroller -> scrollTop when the gesture started
+const blockWheel = (e: WheelEvent) => { if (holds) e.preventDefault(); };
+const undoScroll = (e: Event) => {
+  if (!holds) return;
+  const el = e.target instanceof Element ? e.target : document.scrollingElement;
+  if (!el) return;
+  if (!frozen.has(el)) return; // only scrollers that were frozen at the start
+  if (el.scrollTop !== frozen.get(el)) el.scrollTop = frozen.get(el)!;
+};
+window.addEventListener('wheel', blockWheel, { passive: false, capture: true });
+window.addEventListener('scroll', undoScroll, { capture: true });
+/** Hold the page still until the returned release function is called. */
+export function holdScroll() {
+  if (!holds++) {
+    frozen.clear();
+    document.querySelectorAll('.scroller').forEach((el) => frozen.set(el, el.scrollTop));
+    if (document.scrollingElement) frozen.set(document.scrollingElement, document.scrollingElement.scrollTop);
+  }
+  let released = false;
+  return () => { if (!released) { released = true; holds--; } };
+}
+
 export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
   if (activePointer !== null) return; // one stroke at a time (palm etc.)
   ensureOverlay();
   activePointer = e.pointerId;
+  const releaseScroll = holdScroll();
   const pressure = e.pointerType === 'pen';
   const t = getTools();
   const scale = target.scale() || 1;
@@ -99,6 +128,7 @@ export function startInk(e: PointerEvent, tool: InkTool, target: InkTarget) {
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', up);
     activePointer = null;
+    releaseScroll();
   };
 
   if (tool === 'eraser') {
