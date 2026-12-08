@@ -19,6 +19,7 @@ import {
   multiColumnDropCursor,
   withMultiColumn,
 } from '@blocknote/xl-multi-column';
+import { drawingIds } from './blocks';
 import { api, cachedPage, knownRev, newId, type PageFull } from './api';
 import { DrawingBlock } from './ink/DrawingBlock';
 import {
@@ -47,13 +48,6 @@ function mergeByGroup(items: Omit<DefaultReactSuggestionItem, 'key'>[]) {
   return order.flatMap((g) => groups.get(g)!);
 }
 
-export function drawingIds(blocks: Block[], out: string[] = []) {
-  for (const b of blocks) {
-    if (b.type === 'drawing') out.push((b.props as { drawingId: string }).drawingId || b.id);
-    if (b.children?.length) drawingIds(b.children as Block[], out);
-  }
-  return out;
-}
 
 const isEmptyParagraph = (b: Block | undefined) =>
   !!b && b.type === 'paragraph' && (!Array.isArray(b.content) || b.content.length === 0) && !b.children?.length;
@@ -78,17 +72,14 @@ export function PageView({ pageId, remoteRev, onTitle }: {
   const [page, setPage] = useState<PageFull | null>(() => cachedPage(pageId, remoteRev) ?? null);
   const [error, setError] = useState('');
 
+  // (App keys PageView by page id, so a different page starts with fresh state)
   useEffect(() => {
-    let alive = true;
-    setError('');
     pageCtx.pageId = pageId;
-    const hit = cachedPage(pageId, remoteRev);
-    if (hit) { setPage(hit); return; }
-    setPage(null);
+    if (page) return;
+    let alive = true;
     api.getPage(pageId).then((p) => alive && setPage(p)).catch((e) => alive && setError(String(e)));
     return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteRev changes are handled by PageEditor
-  }, [pageId]);
+  }, [pageId, page]);
 
   if (error) return <div className="page-msg">Couldn’t load this page. {error}</div>;
   if (!page) return <div className="page-msg">Loading…</div>;

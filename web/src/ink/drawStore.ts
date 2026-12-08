@@ -1,4 +1,5 @@
 import { api } from '../api';
+import { budget } from '../device';
 
 /**
  * One ink stroke, in the drawing's base coordinates. Points are flat [x, y, pressure, ...].
@@ -62,6 +63,7 @@ function notify(id: string) {
 }
 
 export function subscribe(id: string, fn: () => void) {
+  touch(id);
   let set = listeners.get(id);
   if (!set) listeners.set(id, (set = new Set()));
   set.add(fn);
@@ -84,7 +86,9 @@ export function loadDrawing(id: string, pageId: string): Promise<Drawing | null>
         ? (raw as Drawing)
         : { id, pageId, w: 0, h: DEFAULT_H, strokes: [] }; // w filled in by the view on first layout
       cache.set(id, d);
+      touch(id);
       notify(id);
+      trimDrawings();
       return d;
     }).catch((e) => { loading.delete(id); console.error(e); return null; });
     loading.set(id, p);
@@ -94,9 +98,40 @@ export function loadDrawing(id: string, pageId: string): Promise<Drawing | null>
 
 export function createDrawing(d: Drawing) {
   cache.set(d.id, d);
+  touch(d.id);
   dirty.add(d.id);
   scheduleSave();
   notify(d.id);
+}
+
+// ---- memory: least recently used drawings are dropped beyond budget.inkPoints ----
+// Never dropped: one that's on screen (has subscribers), has unsaved edits, is loading, or is
+// in the undo history. Its cached outlines (WeakMaps keyed by stroke) go with it.
+const lastUse = new Map<string, number>();
+let useClock = 0;
+function touch(id: string) { lastUse.set(id, ++useClock); }
+const points = (d: Drawing) => d.strokes.reduce((n, s) => n + s.p.length / stride(s), 0);
+const pinned = (id: string) => (listeners.get(id)?.size ?? 0) > 0 || dirty.has(id) || loading.has(id) ||
+  undoStack.some((e) => e.id === id);
+
+/** Stroke points held by all loaded drawings. */
+export function inkPointsHeld() {
+  let n = 0;
+  for (const d of cache.values()) n += points(d);
+  return n;
+}
+
+export function trimDrawings() {
+  let total = inkPointsHeld();
+  if (total <= budget.inkPoints) return;
+  const byAge = [...cache.keys()].sort((a, b) => (lastUse.get(a) || 0) - (lastUse.get(b) || 0));
+  for (const id of byAge) {
+    if (total <= budget.inkPoints) break;
+    if (pinned(id)) continue;
+    total -= points(cache.get(id)!);
+    cache.delete(id);
+    lastUse.delete(id);
+  }
 }
 
 // ---- undo (ink only; text undo is the editor's Cmd+Z) ----

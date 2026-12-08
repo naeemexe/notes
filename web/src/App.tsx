@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { api, newId, type PageMeta, type User } from './api';
 import { AccountDialog } from './Auth';
 import { PageView } from './PageEditor';
-import { prefetchPages } from './prefetch';
+import { noteOpened, prefetchPages } from './prefetch';
 import { canUndo, onUndoChange, undo } from './ink/drawStore';
 import { deleteSelection } from './ink/selection';
 import { installStylusGuard } from './ink/session';
@@ -29,13 +29,16 @@ export default function App({ user, onLogout }: { user: User; onLogout: () => vo
       const list = await api.listPages();
       setPages(list);
       setOffline(false);
-      prefetchPages(list); // fetch the other pages in the background (skips ones already fresh)
       return list;
     } catch {
       setOffline(true);
       return null;
     }
   }, []);
+
+  // remember what this device opens, and get the likely next pages ready in the background
+  useEffect(() => { noteOpened(current); }, [current]);
+  useEffect(() => { if (pages) prefetchPages(pages, current); }, [pages, current]);
 
   // initial load + poll for changes from other devices
   useEffect(() => {
@@ -130,7 +133,7 @@ export default function App({ user, onLogout }: { user: User; onLogout: () => vo
         <Toolbar sidebar={sidebar} onSidebar={() => setSidebar((s) => !s)} offline={offline} />
         <div className="scroller">
           {current && pages && currentMeta && (
-            <PageView pageId={current} remoteRev={currentMeta.rev} onTitle={onTitle} />
+            <PageView key={current} pageId={current} remoteRev={currentMeta.rev} onTitle={onTitle} />
           )}
           {!pages && !offline && <div className="page-msg">Loading…</div>}
           {offline && !pages && <div className="page-msg">Can’t reach the notes server. Is it running on your Mac?</div>}

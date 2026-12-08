@@ -1,3 +1,4 @@
+import { budget } from './device';
 export type PageMeta = {
   id: string;
   title: string;
@@ -82,9 +83,17 @@ const bumpRev = (id: string, rev?: number) => {
 // it's the newest rev we know of: our own saves and other devices' edits make it stale.
 const pageCache = new Map<string, PageFull>();
 // `listRev`: the rev in the latest page list (newer if another device edited it).
+// Map order = least recently used first; beyond budget.cachedPages the oldest go.
 export function cachedPage(id: string, listRev = 0) {
   const p = pageCache.get(id);
-  return p && p.rev >= Math.max(knownRev.get(id) || 0, listRev) ? p : undefined;
+  if (!p || p.rev < Math.max(knownRev.get(id) || 0, listRev)) return undefined;
+  pageCache.delete(id); pageCache.set(id, p); // most recently used
+  return p;
+}
+function keepPage(p: PageFull) {
+  pageCache.delete(p.id);
+  pageCache.set(p.id, p);
+  while (pageCache.size > budget.cachedPages) pageCache.delete(pageCache.keys().next().value!);
 }
 
 export const api = {
@@ -92,7 +101,7 @@ export const api = {
   getPage: async (id: string) => {
     const p = await fetch(`/api/pages/${id}`).then((r) => json<PageFull>(r));
     bumpRev(id, p.rev);
-    pageCache.set(id, p);
+    keepPage(p);
     return p;
   },
   savePage: async (id: string, body: Partial<Omit<PageFull, 'id' | 'rev' | 'updatedAt'>>, keepalive = false) => {

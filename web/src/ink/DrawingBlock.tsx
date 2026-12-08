@@ -5,6 +5,7 @@ import {
   type Stroke,
 } from './drawStore';
 import { drawStrokes } from './render';
+import { budget } from '../device';
 import { useTheme } from '../theme';
 import { startInk } from './session';
 import { inkToolFor, useTools } from './tools';
@@ -20,8 +21,8 @@ const TILE = 1024;
 // oldest (top-most) first, so a big notebook fills in downwards instead of freezing the page.
 const PAINT_BUDGET_MS = 8;
 // Tiles within this many px of the screen are painted (ahead of scrolling) and kept; further ones
-// are freed to save memory.
-const KEEP_PX = 2500;
+// are freed to save memory. Smaller on iPads/phones (device.ts).
+const KEEP_PX = budget.keepPx;
 const paintJobs: (() => boolean)[] = [];
 let paintRaf = 0;
 function runPaintJobs() {
