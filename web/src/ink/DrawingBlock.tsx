@@ -424,7 +424,7 @@ const Tile = memo(function Tile({ index, reveal, strokes, scale, width, tileH }:
     const j: PaintJob = {
       priority: priority.current,
       step: () => {
-        for (const end = Math.min(order.length, i + 20); i < end; i++) drawStrokeAnyOrder(ctx, order[i].s);
+        if (i < order.length) drawStrokeAnyOrder(ctx, order[i++].s); // one stroke per step: the queue checks time after each
         const done = i >= order.length;
         reveal.report(index, done ? top + tileH : order[i].y, done);
         if (!done) return false;

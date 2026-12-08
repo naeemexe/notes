@@ -58,7 +58,7 @@ function plan() {
 }
 
 // ---- background painting: jobs run nearest-first, within a per-frame time budget ----
-export type PaintJob = { priority: number; step(): boolean }; // step returns true when done
+export type PaintJob = { priority: number; step(): boolean }; // step: a small piece of work; true when done
 const jobs = new Set<PaintJob>();
 let paintRaf = 0;
 const ON_SCREEN_MS = 10; // per frame while something on screen still needs ink

@@ -4,11 +4,12 @@ import { inkColor } from '../theme';
 export const HL_ALPHA = 0.38;
 const THINNING = 0.55; // how much pressure changes pen width
 const NUDGE = 0.4; // max smoothing shift in px (iPad reports positions in 0.5 px steps)
-const WINDOW = 4;
+const WINDOW = 4; // neighbours each side used for smoothing
 // Curve subdivision: a sample every max(STEP_MIN, size * STEP_K) base px. Shorter steps only add work.
 const STEP_MIN = 1.2, STEP_K = 0.5;
-// Joins turning less than this skip their round dot: the gap it fills is under ~0.15 of the radius.
-const SMOOTH_JOIN = Math.cos((8 * Math.PI) / 180); // neighbours each side used for smoothing
+// A stroke turning sharper than this between two samples is split there, with round caps meeting
+// (a round join). Gentler bends keep one outline; there it is at most ~5% thinner at the bend.
+const BEND = Math.cos((35 * Math.PI) / 180);
 const STRAIGHT = Math.cos((50 * Math.PI) / 180); // turns sharper than 50° are left exactly as drawn
 
 /**
@@ -77,9 +78,9 @@ function catmullRom(x0: number, y0: number, x1: number, y1: number, x2: number, 
 }
 
 /**
- * A stroke is a chain of round dots (radius from pressure) joined by their outer tangents, all in
- * one path filled with the nonzero rule. Nothing depends on far-later points, so ink doesn't move
- * after it appears: the live stroke is the final stroke, and peaks stay where the pen turned.
+ * A stroke is a smoothed line whose width follows pressure, drawn as a few closed outlines (one per
+ * stretch between sharp bends) filled with the nonzero rule. Nothing depends on far-later points,
+ * so ink doesn't move after it appears, and peaks stay where the pen turned.
  */
 export function inkPath(p: number[], n: number, size: number, pressure: boolean) {
   return inkPathRange(p, n, size, pressure, 0, Infinity);
@@ -89,9 +90,10 @@ export function inkPath(p: number[], n: number, size: number, pressure: boolean)
 export const SEG_REACH = WINDOW + 2;
 
 /**
- * Path for segments [from, to) of the stroke (segment i joins point i to i+1), identical to that
- * part of the whole stroke's path. Only reads points within SEG_REACH of the range, so a live
- * stroke can freeze finished pieces and rebuild just its tail each frame.
+ * Path for segments [from, to) of the stroke (segment i joins point i to i+1): the same line as
+ * that part of the whole stroke's path (where two ranges meet, their round ends make a round join).
+ * Only reads points within SEG_REACH of the range, so a live stroke can freeze finished pieces and
+ * rebuild just its tail each frame.
  */
 export function inkPathRange(p: number[], n: number, size: number, pressure: boolean, from: number, to: number) {
   const path = new Path2D();
@@ -111,34 +113,88 @@ export function inkPathRange(p: number[], n: number, size: number, pressure: boo
     return path;
   }
   const [x, y, r] = total > 2 ? densify(xs, ys, rs, size, lo, total, from - lo, to - lo) : [xs, ys, rs];
-  for (let i = 0; i < x.length; i++) {
-    const ri = r[i];
-    // a round dot at the ends and wherever the line bends; along gentle curves the
-    // tangent quads already meet and the dot only costs time
-    let dot = i === 0 || i === x.length - 1;
-    if (!dot) {
+  // Split into pieces at sharp bends; each piece is one closed outline with round caps, so the
+  // caps of two pieces meeting at a bend make a round join.
+  let start = 0;
+  for (let i = 1; i < x.length; i++) {
+    let split = i === x.length - 1;
+    if (!split) {
       const ax = x[i] - x[i - 1], ay = y[i] - y[i - 1], bx = x[i + 1] - x[i], by = y[i + 1] - y[i];
       const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
-      dot = !(la > 0 && lb > 0 && (ax * bx + ay * by) / (la * lb) >= SMOOTH_JOIN);
+      split = la > 0 && lb > 0 && (ax * bx + ay * by) / (la * lb) < BEND;
     }
-    if (dot) {
-      path.moveTo(x[i] + ri, y[i]);
-      path.arc(x[i], y[i], ri, 0, Math.PI * 2);
-    }
-    if (i + 1 >= x.length) break;
+    if (split) { outline(path, x, y, r, start, i); start = i; }
+  }
+  return path;
+}
+
+/**
+ * One piece of a stroke, points a..b, as a single closed outline: one edge forward, a round cap,
+ * the other edge back, a round cap. Every piece winds the same way (clockwise), so overlapping
+ * pieces (and a stroke crossing itself) stay filled under the nonzero rule. The direction at each
+ * point averages its two segments; pieces end at sharp bends, so that never thins the line.
+ */
+function outline(path: Path2D, x: number[], y: number[], r: number[], a: number, b: number) {
+  // Where the width changes faster than the line moves (a tap, a dot), one dot holds the next:
+  // draw that piece exactly as dots joined by tangents instead.
+  for (let k = a; k < b; k++) {
+    if (Math.hypot(x[k + 1] - x[k], y[k + 1] - y[k]) <= Math.abs(r[k + 1] - r[k]) * 1.5) { dotsAndTangents(path, x, y, r, a, b); return; }
+  }
+  // Per point: unit direction (tx, ty), and how fast the radius grows along it (g = dr/ds). The edge
+  // point is the normal turned back by asin(g), where the edge touches the circle at that point.
+  const L: number[] = [], R: number[] = [];
+  let tx = 0, ty = 0;
+  for (let k = a; k <= b; k++) {
+    const i0 = k > a ? k - 1 : k, i1 = k < b ? k + 1 : k;
+    const dx = x[i1] - x[i0], dy = y[i1] - y[i0], l = Math.hypot(dx, dy);
+    if (l > 0) { tx = dx / l; ty = dy / l; }
+    L.push(k, l > 0 ? Math.max(-0.9, Math.min(0.9, (r[i1] - r[i0]) / l)) : 0, tx, ty);
+  }
+  if (tx === 0 && ty === 0) { // all points equal: a dot
+    path.moveTo(x[a] + r[a], y[a]);
+    path.arc(x[a], y[a], r[a], 0, Math.PI * 2);
+    return;
+  }
+  // leading repeated points take the first real direction
+  const first = L.findIndex((_, i) => i % 4 === 2 && (L[i] !== 0 || L[i + 1] !== 0)) - 2;
+  for (let i = 0; i < first; i += 4) { L[i + 2] = L[first + 2]; L[i + 3] = L[first + 3]; }
+  for (let i = 0; i < L.length; i += 4) {
+    const k = L[i], g = L[i + 1], ux = L[i + 2], uy = L[i + 3], c = Math.sqrt(1 - g * g), rk = r[k];
+    // left: normal (-uy, ux) turned back; right: the mirror image
+    R.push(x[k] + rk * (uy * c - ux * g), y[k] + rk * (-ux * c - uy * g));
+    L[i] = x[k] + rk * (-uy * c - ux * g); L[i + 1] = y[k] + rk * (ux * c - uy * g);
+  }
+  // Clockwise, like the arcs in dotsAndTangents: right edge forward, around the end, left edge
+  // back, around the start.
+  const n = L.length / 4, e = n - 1;
+  const angle = (px: number, py: number, cx: number, cy: number) => Math.atan2(py - cy, px - cx);
+  path.moveTo(R[0], R[1]);
+  for (let i = 1; i < n; i++) path.lineTo(R[2 * i], R[2 * i + 1]);
+  path.arc(x[b], y[b], r[b], angle(R[2 * e], R[2 * e + 1], x[b], y[b]), angle(L[4 * e], L[4 * e + 1], x[b], y[b])); // around the end
+  for (let i = e - 1; i >= 0; i--) path.lineTo(L[4 * i], L[4 * i + 1]);
+  path.arc(x[a], y[a], r[a], angle(L[0], L[1], x[a], y[a]), angle(R[0], R[1], x[a], y[a])); // around the start
+  path.closePath();
+}
+
+/** Points a..b as round dots joined by their outer tangent lines (exact, but many shapes). */
+function dotsAndTangents(path: Path2D, x: number[], y: number[], r: number[], a: number, b: number) {
+  for (let i = a; i <= b; i++) {
+    const ri = r[i];
+    path.moveTo(x[i] + ri, y[i]);
+    path.arc(x[i], y[i], ri, 0, Math.PI * 2);
+    if (i === b) break;
     const rj = r[i + 1];
     const dx = x[i + 1] - x[i], dy = y[i + 1] - y[i], d = Math.hypot(dx, dy);
     if (d <= Math.abs(ri - rj)) continue; // one dot covers the other
     // outer tangent lines of the two circles; same winding as the arcs so everything unions
-    const ux = dx / d, uy = dy / d, a = (ri - rj) / d, b = Math.sqrt(1 - a * a);
-    const lx = a * ux - b * uy, ly = a * uy + b * ux, rx = a * ux + b * uy, ry = a * uy - b * ux;
+    const ux = dx / d, uy = dy / d, q = (ri - rj) / d, w = Math.sqrt(1 - q * q);
+    const lx = q * ux - w * uy, ly = q * uy + w * ux, rx = q * ux + w * uy, ry = q * uy - w * ux;
     path.moveTo(x[i] + rx * ri, y[i] + ry * ri);
     path.lineTo(x[i + 1] + rx * rj, y[i + 1] + ry * rj);
     path.lineTo(x[i + 1] + lx * rj, y[i + 1] + ly * rj);
     path.lineTo(x[i] + lx * ri, y[i] + ly * ri);
     path.closePath();
   }
-  return path;
 }
 
 /** Path for points in screen or base units; highlighter is constant width. */
