@@ -177,7 +177,7 @@ button { font: inherit; color: inherit; }
 .cur-pen { cursor: crosshair; }
 .cur-eraser { cursor: cell; }
 .inking ~ * .page-tail, .page-tail.cur-pen { cursor: crosshair; }
-.ink-tile { position: absolute; left: 0; width: 100%; pointer-events: none; }
+.ink-tile { position: absolute; left: 0; width: 100%; pointer-events: none; transition: opacity 160ms ease-out; }
 /* a drawing's first paint sweeps in from the top and un-blurs, like a streamed reply */
 .ink-tile.ink-reveal { animation: ink-reveal var(--ink-reveal-ms) ease-out both; }
 @keyframes ink-reveal {

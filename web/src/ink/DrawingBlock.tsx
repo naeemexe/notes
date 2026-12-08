@@ -5,7 +5,7 @@ import {
   type Stroke,
 } from './drawStore';
 import { drawStrokes } from './render';
-import { budget } from '../device';
+import { paintLater, registerTile, replanTiles, type PaintJob } from './tiles';
 import { useTheme } from '../theme';
 import { startInk } from './session';
 import { inkToolFor, useTools } from './tools';
@@ -17,26 +17,6 @@ import {
 /** Height of one canvas tile in base units. Tiling keeps us under iPad canvas size limits for very long drawings. */
 const TILE = 1024;
 
-// First paints of drawing tiles share the frame: each job draws for up to PAINT_BUDGET_MS per frame,
-// oldest (top-most) first, so a big notebook fills in downwards instead of freezing the page.
-const PAINT_BUDGET_MS = 8;
-// Tiles within this many px of the screen are painted (ahead of scrolling) and kept; further ones
-// are freed to save memory. Smaller on iPads/phones (device.ts).
-const KEEP_PX = budget.keepPx;
-const paintJobs: (() => boolean)[] = [];
-let paintRaf = 0;
-function runPaintJobs() {
-  paintRaf = 0;
-  const end = performance.now() + PAINT_BUDGET_MS;
-  while (paintJobs.length && performance.now() < end) if (paintJobs[0]()) paintJobs.shift();
-  if (paintJobs.length) paintRaf = requestAnimationFrame(runPaintJobs);
-}
-/** Run job once a frame until it returns true; returns a cancel function. */
-function paintLater(job: () => boolean, urgent = false) {
-  if (urgent) paintJobs.unshift(job); else paintJobs.push(job);
-  if (!paintRaf) paintRaf = requestAnimationFrame(runPaintJobs);
-  return () => { const k = paintJobs.indexOf(job); if (k >= 0) paintJobs.splice(k, 1); };
-}
 /** Spacing of the paper dots in screen px (background-size of .ink-surface in index.css). */
 const DOT = 24;
 /** Dot rows kept free below the lowest ink: the drawing grows and shrinks to keep exactly this much room. */
@@ -375,14 +355,27 @@ const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }
   index: number; animate: boolean; strokes: Stroke[]; scale: number; width: number; tileH: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const [visible, setVisible] = useState(false);
   const theme = useTheme(); // ink colors depend on it
+  // painted or not is decided by the tile planner (tiles.ts): nearest to the screen first, within
+  // the device's canvas memory budget
+  const [wanted, setWanted] = useState(false);
+  const priority = useRef(Infinity); // distance from the screen at the last plan (0 = on screen)
+  const job = useRef<PaintJob | null>(null);
+  const dims = useRef({ width, tileH, scale });
 
-  useEffect(() => {
-    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), { rootMargin: `${KEEP_PX}px 0px` });
-    io.observe(ref.current!);
-    return () => io.disconnect();
-  }, []);
+  useEffect(() => registerTile({
+    el: ref.current!,
+    pixels: () => {
+      const { width: w, tileH: th, scale: sc } = dims.current, dpr = window.devicePixelRatio || 1;
+      return w * dpr * th * sc * dpr;
+    },
+    plan: (w, distance) => {
+      priority.current = distance;
+      if (job.current) job.current.priority = distance;
+      setWanted(w);
+    },
+  }), []);
+  useLayoutEffect(() => { dims.current = { width, tileH, scale }; replanTiles(); }, [width, tileH, scale]);
 
   // what's on the canvas now, so a newly added stroke is drawn on top instead of repainting the tile
   const drawn = useRef<{ strokes: Stroke[]; key: string } | null>(null);
@@ -390,7 +383,7 @@ const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }
 
   useEffect(() => {
     const c = ref.current!;
-    if (!visible) { c.width = 0; c.height = 0; drawn.current = null; return; } // free GPU memory off-screen
+    if (!wanted) { c.width = 0; c.height = 0; drawn.current = null; return; } // free canvas memory
     const dpr = window.devicePixelRatio || 1;
     const top = index * TILE;
     const inTile = (s: Stroke) => { const b = bbox(s); return b[3] >= top && b[1] <= top + tileH; };
@@ -410,26 +403,32 @@ const Tile = memo(function Tile({ index, animate, strokes, scale, width, tileH }
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, -top * dpr * scale);
     const list = strokes.filter(inTile);
     if (prev) { drawStrokes(ctx, list); drawn.current = { strokes, key }; return; } // a repaint (theme, resize, edit): at once
-    // First paint: top to bottom in small batches across frames (the page stays responsive),
-    // while the canvas sweeps in from the top and un-blurs. Highlighters go first so pen stays on top.
+    // A fresh paint runs in small batches across frames, so the page stays responsive.
+    // Ink on screen on a fresh load sweeps in from the top and un-blurs (once). Any other fresh
+    // paint stays invisible until complete and then fades in: no half-drawn tile ever shows.
+    // Highlighters go first so pen stays on top.
     const order = list.map((s) => ({ s, y: bbox(s)[1] }))
       .sort((a, b) => (a.s.k === b.s.k ? a.y - b.y : a.s.k === 'hl' ? -1 : 1)).map((o) => o.s);
-    if (animate && !revealed.current) { // sweep only on a fresh load, once
-      revealed.current = true;
-      c.classList.add('ink-reveal');
-    }
-    const r = c.getBoundingClientRect();
-    const onScreen = r.bottom > 0 && r.top < window.innerHeight;
+    const sweep = animate && !revealed.current && priority.current === 0;
+    revealed.current = true;
+    if (sweep) c.classList.add('ink-reveal');
+    else c.style.opacity = '0';
     let i = 0;
     // drawn stays null until the last batch, so an edit mid-way repaints the tile from scratch
-    return paintLater(() => {
-      const end = performance.now() + PAINT_BUDGET_MS;
-      while (i < order.length && performance.now() < end) drawStrokes(ctx, order.slice(i, (i += 20)));
-      if (i < order.length) return false;
-      drawn.current = { strokes, key };
-      return true;
-    }, onScreen); // on-screen tiles first, the ones ahead of the scroll in the background
-  }, [visible, animate, strokes, scale, width, tileH, index, theme]);
+    const j: PaintJob = {
+      priority: priority.current,
+      step: () => {
+        drawStrokes(ctx, order.slice(i, (i += 20)));
+        if (i < order.length) return false;
+        drawn.current = { strokes, key };
+        c.style.opacity = '';
+        return true;
+      },
+    };
+    job.current = j;
+    const cancel = paintLater(j);
+    return () => { cancel(); if (job.current === j) job.current = null; };
+  }, [wanted, animate, strokes, scale, width, tileH, index, theme]);
 
   return (
     <canvas
