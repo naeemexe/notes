@@ -1,5 +1,5 @@
 // Notes server: serves the built app + a tiny JSON-file API, behind its own login (auth.mjs).
-// Zero dependencies. Data lives in ./data: accounts at the top, each user's notebook in data/users/<id>/.
+// Zero dependencies. Data lives in <repo>/data: accounts at the top, each user's notebook in data/users/<id>/.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -9,9 +9,10 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
 
-const ROOT = path.dirname(fileURLToPath(import.meta.url));
+// The repo root (one level up from server/): .env and data/ live there, the built app in web/dist.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Settings can live in a .env file next to this one (KEY=value lines). Real environment variables win.
+// Settings can live in a .env file in the repo root (KEY=value lines). Real environment variables win.
 try {
   for (const line of fs.readFileSync(path.join(ROOT, '.env'), 'utf8').split(/\r?\n/)) {
     const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i.exec(line);
@@ -20,7 +21,7 @@ try {
 } catch { /* no .env */ }
 
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
-const DIST = path.join(ROOT, 'dist');
+const DIST = path.join(ROOT, 'web', 'dist');
 const PORT = Number(process.env.PORT || 5180);
 
 fs.mkdirSync(path.join(DATA, 'users'), { recursive: true });

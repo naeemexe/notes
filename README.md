@@ -93,7 +93,18 @@ npm run server   # API on :5180
 npm run dev      # Vite with hot reload on :5173 (proxies the API)
 ```
 
+## Repo layout
+
+```
+server/   backend: server.mjs (API + serves the built app), auth.mjs, mail.mjs. Plain Node, no build step.
+web/      frontend: React + Vite (index.html, src/, public/). `npm run build` puts the app in web/dist.
+scripts/  deployment (setup-windows.ps1)
+data/     your notes (not in git)     .env  server settings (not in git)
+```
+
+The two halves only talk over HTTP (`/api/*`, `/files/*`), the same API the Collector extension and Android app use.
+
 ## Later: sharing with friends
 
-Deploy `server.mjs`, `auth.mjs` + `dist/` to any Node host with a persistent disk (Fly.io, Railway, a VPS) and set
+Deploy `server/` + `web/dist/` to any Node host with a persistent disk (Fly.io, Railway, a VPS) and set
 `DATA_DIR`. It must be served over https (the session cookie is marked Secure when the request came in over https).

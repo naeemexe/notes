@@ -67,7 +67,7 @@ Run npm.cmd run build
 Step '5/7 Starting the server with pm2'
 if (-not (Have pm2)) { Run npm.cmd install -g pm2; RefreshPath }
 cmd /c "pm2 delete notes >nul 2>&1"
-Run pm2.cmd start server.mjs --name notes
+Run pm2.cmd start server/server.mjs --name notes
 
 Step "6/7 Cloudflare Tunnel for $Hostname"
 $cfDir = "$HOME\.cloudflared"

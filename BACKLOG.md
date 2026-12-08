@@ -45,6 +45,7 @@ Work on one item (or a small group of related ones) per session, then commit.
 - [ ] Flashcards generated from notes for exam revision
 
 ## Decisions
+- Decided: one repo, split into `server/` (backend) and `web/` (frontend) that only talk over the HTTP API; separate repos only if a team or a public API needs it
 - Decided: the Android Collector app's chats all land on the one Collector page, tagged by chat name
 - Decided: each account has its own notebook (`data/users/<id>/`); the first account to sign up adopts the existing notebook
 - Decided: sign-up is invite-only via `ALLOWED_EMAILS` (`*` opens it to anyone); existing accounts can always log in

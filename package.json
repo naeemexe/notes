@@ -4,10 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "server": "node server.mjs",
-    "build": "tsc -b && vite build",
-    "start": "npm run build && node server.mjs",
+    "dev": "vite web",
+    "server": "node server/server.mjs",
+    "build": "tsc -b && vite build web",
+    "start": "npm run build && node server/server.mjs",
     "lint": "eslint ."
   },
   "dependencies": {
