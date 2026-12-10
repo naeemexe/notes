@@ -9,6 +9,7 @@ import os from 'node:os';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
+import { classify, sorterEnabled } from './sorter.mjs';
 
 // The repo root (one level up from server/): .env and data/ live there, the built app in web/dist.
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,7 +42,7 @@ function writeAtomic(file, data) {
 }
 
 // ---- One notebook per user: data/users/<userId>/{index.json, pages/, drawings/, files/, collector.json}
-/** @typedef {{ dir: string, indexFile: string, collectChain: Promise<unknown>,
+/** @typedef {{ dir: string, indexFile: string, collectChain: Promise<unknown>, collector?: Collector, sortTimer?: any, sorting?: boolean,
  *   index: Record<string, {id:string,title:string,parentId:string|null,order:number,icon?:string,rev:number,updatedAt:number}> }} Store */
 /** @type {Map<string, Store>} */
 const stores = new Map();
@@ -58,6 +59,16 @@ function storeFor(userId) {
   return s;
 }
 const saveIndex = (s) => writeAtomic(s.indexFile, JSON.stringify(s.index));
+
+// Make sure every notebook with captures still waiting to be sorted gets sorted after a restart.
+if (sorterEnabled()) {
+  for (const userId of fs.readdirSync(path.join(DATA, 'users'))) {
+    try {
+      const c = JSON.parse(fs.readFileSync(path.join(DATA, 'users', userId, 'collector.json'), 'utf8'));
+      if (c.pending?.length) setTimeout(() => scheduleSort(storeFor(userId), 0), 3000);
+    } catch { /* no collector */ }
+  }
+}
 
 // Before accounts existed the one notebook lived directly in data/. The first account to sign up gets it.
 const LEGACY = ['index.json', 'pages', 'drawings', 'files', 'collector.json'];
@@ -159,17 +170,39 @@ const blk = (type, content, children = [], props = {}) => ({
   ...(content ? { content } : {}), children,
 });
 
+// collector.json: { pageId, pending: [captures still waiting for the sorter] }
+/** @typedef {{ pageId?: string, pending: Array<{blockId:string, tries?:number, kind:string, text?:string, url?:string, pageUrl?:string, pageTitle?:string, chat?:string}> }} Collector */
+async function loadCollector(s) {
+  if (s.collector) return s.collector;
+  let c = {};
+  try { c = JSON.parse(await fsp.readFile(path.join(s.dir, 'collector.json'), 'utf8')); } catch { /* first capture */ }
+  s.collector = { pageId: c.pageId, pending: Array.isArray(c.pending) ? c.pending : [] };
+  return s.collector;
+}
+const saveCollector = (s) => writeAtomic(path.join(s.dir, 'collector.json'), JSON.stringify(s.collector));
+
 async function collectorPageId(s) {
-  const collectorFile = path.join(s.dir, 'collector.json'); // { pageId } of the Collector page
-  let id;
-  try { id = JSON.parse(await fsp.readFile(collectorFile, 'utf8')).pageId; } catch { /* first capture */ }
-  if (id && s.index[id]) return id;
-  id = crypto.randomBytes(12).toString('base64url');
+  const c = await loadCollector(s);
+  if (c.pageId && s.index[c.pageId]) return c.pageId;
+  const id = crypto.randomBytes(12).toString('base64url');
   s.index[id] = { id, title: 'Collector', parentId: null, order: Date.now(), icon: '📥', rev: 1, updatedAt: Date.now() };
   await writeAtomic(path.join(s.dir, 'pages', `${id}.json`), '[]');
   await saveIndex(s);
-  await writeAtomic(collectorFile, JSON.stringify({ pageId: id }));
+  c.pageId = id;
+  c.pending = [];
+  await saveCollector(s);
   return id;
+}
+
+async function readBlocks(s, pageId) {
+  const file = path.join(s.dir, 'pages', `${pageId}.json`);
+  await queues.get(file); // let any pending save of this page land first
+  try { return JSON.parse(await fsp.readFile(file, 'utf8')); } catch { return []; }
+}
+async function writeBlocks(s, pageId, blocks) {
+  await writeAtomic(path.join(s.dir, 'pages', `${pageId}.json`), JSON.stringify(blocks));
+  s.index[pageId].rev += 1;
+  s.index[pageId].updatedAt = Date.now();
 }
 
 // Copy an image into data/files so the capture survives the original disappearing. Falls back to the original URL.
@@ -228,19 +261,93 @@ async function captureBlock(s, item) {
 function collect(s, item) {
   const run = s.collectChain.then(async () => {
     const id = await collectorPageId(s);
-    const file = path.join(s.dir, 'pages', `${id}.json`);
     const block = await captureBlock(s, item);
-    await queues.get(file); // let any pending save of this page land first
-    let blocks = [];
-    try { blocks = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* empty page */ }
-    await writeAtomic(file, JSON.stringify([block, ...blocks])); // newest first
-    s.index[id].rev += 1;
-    s.index[id].updatedAt = Date.now();
+    const blocks = await readBlocks(s, id);
+    await writeBlocks(s, id, [block, ...blocks]); // newest first
     await saveIndex(s);
+    if (sorterEnabled()) {
+      // Remember what the capture was (not just the block) so the sorter can read its link later.
+      const keep = (v, n) => (v ? clip(v, n) : undefined);
+      s.collector.pending.push({
+        blockId: block.id, kind: item.kind, text: keep(item.text, 2000), url: keep(String(item.url ?? '').startsWith('data:') ? '' : item.url, 2000),
+        pageUrl: keep(item.pageUrl, 2000), pageTitle: keep(item.pageTitle, 300),
+        chat: keep(String(item.chat ?? '').replace(/^#+/, ''), 40),
+      });
+      await saveCollector(s);
+      scheduleSort(s);
+    }
     return s.index[id];
   });
   s.collectChain = run.catch(() => {});
   return run;
+}
+
+// ---- Sorter: captures wait a few seconds (so a burst goes out as one request), then move to a category page
+// under Collector. Category pages are simply Collector's child pages, so renaming or adding one by hand
+// steers the sorter. Anything the sorter can't place stays on Collector.
+const SORT_DELAY = 5000;      // ms to wait for more captures before sorting
+const SORT_BATCH = 25;        // captures per request
+const SORT_RETRY = 10 * 60e3; // ms before retrying after a failed request
+const SORT_TRIES = 3;         // failed requests before a capture is left on Collector for good
+
+function scheduleSort(s, delay = SORT_DELAY) {
+  clearTimeout(s.sortTimer);
+  s.sortTimer = setTimeout(() => runSort(s).catch((e) => console.error(e)), delay);
+}
+
+async function runSort(s) {
+  if (s.sorting) return scheduleSort(s);
+  s.sorting = true;
+  try {
+    const c = await loadCollector(s);
+    while (c.pending.length && c.pageId && s.index[c.pageId]) {
+      const batch = c.pending.slice(0, SORT_BATCH);
+      const cats = Object.values(s.index).filter((p) => p.parentId === c.pageId);
+      let picks;
+      try { picks = await classify(batch, cats.map((p) => ({ title: p.title, icon: p.icon }))); }
+      catch (e) {
+        console.error(String(e?.message || e));
+        for (const p of batch) p.tries = (p.tries || 0) + 1;
+        c.pending = c.pending.filter((p) => p.tries < SORT_TRIES);
+        await saveCollector(s);
+        if (c.pending.length) scheduleSort(s, SORT_RETRY);
+        return;
+      }
+      // Moves happen in the capture queue so they never race a new capture onto the same page.
+      await (s.collectChain = s.collectChain.then(() => moveSorted(s, batch, picks)).catch((e) => console.error(e)));
+    }
+  } finally { s.sorting = false; }
+}
+
+async function moveSorted(s, batch, picks) {
+  const c = s.collector;
+  const inbox = await readBlocks(s, c.pageId);
+  const byId = new Map(inbox.map((b) => [b.id, b]));
+  const moving = new Map(); // category page id -> blocks, in Collector order (newest first)
+  const moved = new Set();
+  for (const b of inbox) {
+    const k = batch.findIndex((p) => p.blockId === b.id);
+    const pick = k >= 0 ? picks[k] : null;
+    if (!pick) continue;
+    const key = pick.category.toLowerCase();
+    let cat = Object.values(s.index).find((p) => p.parentId === c.pageId && p.title.trim().toLowerCase() === key);
+    if (!cat) {
+      const id = crypto.randomBytes(12).toString('base64url');
+      cat = s.index[id] = { id, title: pick.category, parentId: c.pageId, order: Date.now(), icon: pick.icon || '', rev: 0, updatedAt: Date.now() };
+      await writeAtomic(path.join(s.dir, 'pages', `${id}.json`), '[]');
+    }
+    if (!moving.has(cat.id)) moving.set(cat.id, []);
+    moving.get(cat.id).push(b);
+    moved.add(b.id);
+  }
+  for (const [catId, blocks] of moving) await writeBlocks(s, catId, [...blocks, ...await readBlocks(s, catId)]);
+  if (moved.size) await writeBlocks(s, c.pageId, inbox.filter((b) => !moved.has(b.id)));
+  // Done with the batch: moved, skipped by the model, or deleted/moved by hand in the meantime.
+  const done = new Set(batch.filter((p, k) => moved.has(p.blockId) || !byId.has(p.blockId) || picks[k]).map((p) => p.blockId));
+  for (const p of batch) if (!done.has(p.blockId)) p.tries = (p.tries || 0) + 1;
+  c.pending = c.pending.filter((p) => !done.has(p.blockId) && (p.tries || 0) < SORT_TRIES);
+  await saveIndex(s);
+  await saveCollector(s);
 }
 
 /** @param {Store} s the signed-in user's notebook */

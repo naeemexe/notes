@@ -6,7 +6,8 @@ The app has its own accounts (email+password, Google); each user has a separate 
 
 ## Run
 - `npm start` — build + serve app and API on :5180 (iPad uses http://<mac-ip>:5180). Settings in `.env` (see `.env.example`):
-  `ALLOWED_EMAILS` (who may sign up), `PUBLIC_URL`, `GOOGLE_CLIENT_ID/SECRET`, `SMTP_USER/PASS` (+ optional `SMTP_HOST/PORT`, `MAIL_FROM`) for sign-up codes.
+  `ALLOWED_EMAILS` (who may sign up), `PUBLIC_URL`, `GOOGLE_CLIENT_ID/SECRET`, `SMTP_USER/PASS` (+ optional `SMTP_HOST/PORT`, `MAIL_FROM`) for sign-up codes,
+  `ANTHROPIC_API_KEY` (+ optional `SORTER_MODEL`) for the Collector sorter.
 - Local test server: `ALLOWED_EMAILS='*' DATA_DIR=<tmp> PORT=5199 node server/server.mjs`.
 - Dev: `npm run server` (API :5180) + `npm run dev` (Vite :5173, proxies /api and /files)
 - `npx tsc -b` to typecheck. No tests yet.
@@ -38,6 +39,13 @@ root; `.env`, `data/` and `scripts/` stay at the root too. Other clients (extens
   top of the "Collector" page (created on first use; its id is in `data/collector.json`), copies images to `files/`.
   Body `{kind: text|link|image|page|note, text?, url?, pageUrl?, pageTitle?, at?, chat?}`; `chat` (Android Collector app,
   `~/Projects/apps/collector`; trimmed, leading `#` dropped, 40 chars) prefixes the gray line as `#chat · …`.
+  Each capture is also queued in `collector.json` `pending`; ~5 s after the last one, the batch is sorted.
+- `server/sorter.mjs` — Collector sorter (only with `ANTHROPIC_API_KEY`): `readLink()` fetches a capture's link (public hosts
+  only, 400 KB, title/description/1000-char excerpt), `classify()` sends one Messages API request per batch (plain fetch,
+  Haiku 5.5, no thinking, low effort, JSON schema output) → a category per capture. `runSort`/`moveSorted` in `server.mjs`
+  move each block to a child page of Collector with that title (case-insensitive; created if missing). Categories are
+  just Collector's child pages, so renaming/adding one by hand steers it. Failed requests retry after 10 min, 3 tries max,
+  and pending captures resume after a restart; unsorted ones stay on Collector.
 - `web/src/api.ts` — all fetch calls (incl. `auth.*`), `knownRev` per page (sync), `newId()` (no crypto.randomUUID: iPad over http isn't a secure context).
   LRU page cache: `cachedPage(id, listRev)` only returns a copy at least as new as our saves and the page list; saves drop it first.
 - `web/src/device.ts` — per-device `budget` (iPads/phones/low-RAM get smaller): prefetch count, cached pages, ink points, canvas pixels; `mayPrefetch()` (off on data-saver/2G).
